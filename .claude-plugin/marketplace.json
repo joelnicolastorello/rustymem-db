@@ -1,0 +1,13 @@
+{
+  "name": "rustymem-db",
+  "owner": {
+    "name": "rustymem-db contributors"
+  },
+  "plugins": [
+    {
+      "name": "rustymem-db",
+      "source": "./plugin",
+      "description": "Token-frugal long-term memory in SQLite: a compact session index, full-text search on demand, keychain-backed credentials and autosave reminders."
+    }
+  ]
+}

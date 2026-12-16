@@ -1,0 +1,16 @@
+[package]
+name = "rustymem-application"
+description = "Use cases and ports of rustymem-db."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+rustymem-domain.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

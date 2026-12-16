@@ -1,0 +1,156 @@
+//! Index, topic, credential and settings commands.
+
+use rustymem_application::{
+    AppError, ChangeSetting, CredentialQueries, DescribeTopic, MemoryQueries, RemoveCredential,
+    SaveCredential, SaveCredentialInput, SettingsQuery, TopicQueries,
+};
+use rustymem_domain::SettingKey;
+
+use super::{Services, piped_input};
+use crate::cli::{ConfigAction, CredAction, CredArgs, TopicAction};
+use crate::views::{self, ContentsView, CredentialView, IndexView, TopicView};
+use crate::{messages, render};
+
+/// `index`: what the session start loads.
+pub(super) fn index(services: &Services<'_>, json: bool) -> Result<String, AppError> {
+    let index = MemoryQueries::new(services.memories, services.topics, services.settings)
+        .session_index()?;
+    if json {
+        views::json(&IndexView::from(&index))
+    } else {
+        Ok(render::index(&index))
+    }
+}
+
+/// `topics`: list, show or describe.
+pub(super) fn topics(
+    services: &Services<'_>,
+    action: Option<&TopicAction>,
+    json: bool,
+) -> Result<String, AppError> {
+    let queries = TopicQueries::new(services.topics, services.memories, services.credentials);
+    match action {
+        None => {
+            let topics = queries.list()?;
+            if json {
+                views::json(&topics.iter().map(TopicView::from).collect::<Vec<_>>())
+            } else {
+                Ok(render::topics(&topics))
+            }
+        }
+        Some(TopicAction::Show { name }) => {
+            let contents = queries.contents(name)?;
+            if json {
+                views::json(&ContentsView::from(&contents))
+            } else {
+                Ok(render::topic_contents(&contents))
+            }
+        }
+        Some(TopicAction::Set { name, description }) => {
+            DescribeTopic::new(services.topics, services.clock).execute(name, description)?;
+            Ok(messages::saved("topic saved", name))
+        }
+    }
+}
+
+/// `cred`: credential metadata and keychain secrets.
+pub(super) fn credentials(
+    services: &Services<'_>,
+    action: &CredAction,
+    json: bool,
+) -> Result<String, AppError> {
+    let queries = CredentialQueries::new(services.credentials, services.secrets);
+    match action {
+        CredAction::Add(args) => save_credential(services, args),
+        CredAction::Show { name, reveal: true } => {
+            Ok(format!("{}\n", queries.reveal(name)?.expose()))
+        }
+        CredAction::Show {
+            name,
+            reveal: false,
+        } => {
+            let credential = queries.show(name)?;
+            if json {
+                views::json(&CredentialView::from(&credential))
+            } else {
+                Ok(render::credential(&credential))
+            }
+        }
+        CredAction::List { topic } => {
+            let list = queries.list(topic.as_deref())?;
+            if json {
+                views::json(&list.iter().map(CredentialView::from).collect::<Vec<_>>())
+            } else {
+                Ok(render::credentials(&list))
+            }
+        }
+        CredAction::Rm { name } => {
+            RemoveCredential::new(services.credentials, services.secrets).execute(name)?;
+            Ok(messages::saved("credential removed", name))
+        }
+    }
+}
+
+/// `cred add`: the secret, if any, comes only from standard input.
+fn save_credential(services: &Services<'_>, args: &CredArgs) -> Result<String, AppError> {
+    let secret = if args.secret_stdin {
+        Some(piped_input()?)
+    } else {
+        None
+    };
+    let input = SaveCredentialInput {
+        name: args.name.clone(),
+        topic: args.topic.clone(),
+        kind: args.kind.clone(),
+        host: args.host.clone(),
+        port: args.port,
+        username: args.user.clone(),
+        note: args.note.clone(),
+        secret,
+    };
+    let credential = SaveCredential::new(
+        services.credentials,
+        services.topics,
+        services.secrets,
+        services.work,
+        services.clock,
+    )
+    .execute(&input)?;
+    Ok(messages::saved(
+        "credential saved",
+        credential.name.as_str(),
+    ))
+}
+
+/// `config`: list, get or set.
+pub(super) fn config(
+    services: &Services<'_>,
+    action: Option<&ConfigAction>,
+    json: bool,
+) -> Result<String, AppError> {
+    match action {
+        None => {
+            let settings = SettingsQuery::new(services.settings).load()?;
+            if json {
+                let pairs: std::collections::BTreeMap<&str, String> = SettingKey::ALL
+                    .into_iter()
+                    .map(|key| (key.as_str(), settings.value_of(key)))
+                    .collect();
+                views::json(&pairs)
+            } else {
+                Ok(render::settings(&settings))
+            }
+        }
+        Some(ConfigAction::Get { key }) => {
+            let key = SettingKey::parse(key)?;
+            Ok(format!(
+                "{}\n",
+                SettingsQuery::new(services.settings).load()?.value_of(key)
+            ))
+        }
+        Some(ConfigAction::Set { key, value }) => {
+            ChangeSetting::new(services.settings).execute(key, value)?;
+            Ok(messages::saved("setting saved", key))
+        }
+    }
+}

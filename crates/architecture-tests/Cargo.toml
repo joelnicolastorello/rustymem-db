@@ -1,0 +1,14 @@
+[package]
+name = "architecture-tests"
+description = "Checks layer direction, technology boundaries, unsafe policy and file size caps."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

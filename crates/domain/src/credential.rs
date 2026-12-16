@@ -1,0 +1,218 @@
+//! Credential aggregate; the secret itself lives outside the database.
+
+use std::fmt;
+
+use crate::error::{DomainError, Field, Reason};
+use crate::text::{Description, TopicName, check_line, check_slug};
+use crate::time::Timestamp;
+
+const HOST_MAX: usize = 253;
+const USERNAME_MAX: usize = 128;
+const SECRET_MAX_BYTES: usize = 8 * 1024;
+
+/// Unique name of a credential, also the key of its secret in the system keychain.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CredentialName(String);
+
+impl CredentialName {
+    /// Validates a credential name.
+    pub fn new(value: &str) -> Result<Self, DomainError> {
+        check_slug(value, Field::CredentialName)?;
+        Ok(Self(value.to_owned()))
+    }
+
+    /// The name as text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// How the credential is used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialKind {
+    Ssh,
+    Http,
+    Database,
+    Api,
+    Other,
+}
+
+impl CredentialKind {
+    /// Parses a kind name.
+    pub fn parse(value: &str) -> Result<Self, DomainError> {
+        match value.trim() {
+            "ssh" => Ok(Self::Ssh),
+            "http" => Ok(Self::Http),
+            "database" => Ok(Self::Database),
+            "api" => Ok(Self::Api),
+            "other" => Ok(Self::Other),
+            _ => Err(DomainError::new(Field::CredentialKind, Reason::Unknown)),
+        }
+    }
+
+    /// The kind name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ssh => "ssh",
+            Self::Http => "http",
+            Self::Database => "database",
+            Self::Api => "api",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// Host name, address or URL without spaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Host(String);
+
+impl Host {
+    /// Validates a host.
+    pub fn new(value: &str) -> Result<Self, DomainError> {
+        let trimmed = value.trim();
+        check_line(trimmed, Field::Host, HOST_MAX)?;
+        if trimmed.contains(char::is_whitespace) {
+            return Err(DomainError::new(Field::Host, Reason::BadCharacter));
+        }
+        Ok(Self(trimmed.to_owned()))
+    }
+
+    /// The host as text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Network port from 1 to 65535.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Port(u16);
+
+impl Port {
+    /// Validates a port number.
+    pub fn new(value: u32) -> Result<Self, DomainError> {
+        match u16::try_from(value) {
+            Ok(number) if number > 0 => Ok(Self(number)),
+            _ => Err(DomainError::new(
+                Field::Port,
+                Reason::OutOfRange {
+                    min: 1,
+                    max: 65_535,
+                },
+            )),
+        }
+    }
+
+    /// The port number.
+    #[must_use]
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+}
+
+/// Account name used with the credential.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Username(String);
+
+impl Username {
+    /// Validates a user name.
+    pub fn new(value: &str) -> Result<Self, DomainError> {
+        let trimmed = value.trim();
+        check_line(trimmed, Field::Username, USERNAME_MAX)?;
+        Ok(Self(trimmed.to_owned()))
+    }
+
+    /// The user name as text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A password, token or key; never printed by `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretValue(String);
+
+impl SecretValue {
+    /// Validates a secret, dropping the line break that standard input adds at the end.
+    pub fn new(value: &str) -> Result<Self, DomainError> {
+        let trimmed = value.strip_suffix('\n').unwrap_or(value);
+        let trimmed = trimmed.strip_suffix('\r').unwrap_or(trimmed);
+        if trimmed.is_empty() {
+            return Err(DomainError::new(Field::Secret, Reason::Empty));
+        }
+        if trimmed.len() > SECRET_MAX_BYTES {
+            return Err(DomainError::new(
+                Field::Secret,
+                Reason::TooLong {
+                    max: SECRET_MAX_BYTES,
+                },
+            ));
+        }
+        if trimmed.contains('\0') {
+            return Err(DomainError::new(Field::Secret, Reason::BadCharacter));
+        }
+        Ok(Self(trimmed.to_owned()))
+    }
+
+    /// The secret in clear text, only for the keychain and for an explicit reveal.
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SecretValue {
+    // Hides the value in logs and panics.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("SecretValue(<hidden>)")
+    }
+}
+
+/// Whether a secret was saved in the system keychain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretState {
+    Stored,
+    Absent,
+}
+
+/// Access data of a server, service or device; the secret is kept in the keychain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Credential {
+    pub name: CredentialName,
+    pub topic: TopicName,
+    pub kind: CredentialKind,
+    pub host: Option<Host>,
+    pub port: Option<Port>,
+    pub username: Option<Username>,
+    pub note: Option<Description>,
+    pub secret: SecretState,
+    pub created: Timestamp,
+    pub updated: Timestamp,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secrets_hide_in_debug_and_drop_the_final_line_break() {
+        let secret = SecretValue::new("p4ss\n").unwrap();
+        assert_eq!(secret.expose(), "p4ss");
+        assert_eq!(format!("{secret:?}"), "SecretValue(<hidden>)");
+        assert_eq!(SecretValue::new("\n").unwrap_err().reason, Reason::Empty);
+    }
+
+    #[test]
+    fn hosts_ports_and_kinds_are_checked() {
+        assert!(Host::new("192.168.1.10").is_ok());
+        assert_eq!(Host::new("a b").unwrap_err().reason, Reason::BadCharacter);
+        assert_eq!(Port::new(22).unwrap().get(), 22);
+        assert!(Port::new(0).is_err());
+        assert!(Port::new(70_000).is_err());
+        assert_eq!(CredentialKind::parse("ssh").unwrap(), CredentialKind::Ssh);
+        assert!(CredentialKind::parse("ftp").is_err());
+    }
+}

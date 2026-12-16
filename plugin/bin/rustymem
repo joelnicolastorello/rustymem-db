@@ -1,0 +1,34 @@
+#!/bin/sh
+# Finds the installed rustymem binary and runs it; the plugin puts this folder on the Bash PATH.
+set -u
+self_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+
+# Runs the first installed binary from the usual places.
+for candidate in "${RUSTYMEM_BIN:-}" "$HOME/.local/bin/rustymem" "$HOME/.cargo/bin/rustymem" \
+    "$HOME/.local/bin/rustymem.exe" "$HOME/.cargo/bin/rustymem.exe"; do
+    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+        exec "$candidate" "$@"
+    fi
+done
+
+# Looks on PATH outside this folder, once, so two plugin copies never call each other.
+if [ -z "${RUSTYMEM_SHIM:-}" ]; then
+    RUSTYMEM_SHIM=1
+    export RUSTYMEM_SHIM
+    old_ifs=$IFS
+    IFS=:
+    for dir in $PATH; do
+        if [ "$dir" != "$self_dir" ] && [ -x "$dir/rustymem" ]; then
+            IFS=$old_ifs
+            exec "$dir/rustymem" "$@"
+        fi
+    done
+    IFS=$old_ifs
+fi
+
+# Explains how to install; hooks still exit 0 so a session never breaks.
+echo "rustymem-db: the rustymem binary is not installed. Install it with: curl -fsSL https://raw.githubusercontent.com/joelnicolastorello/rustymem-db/main/scripts/install.sh | sh" >&2
+if [ "${1:-}" = "hook" ]; then
+    exit 0
+fi
+exit 127

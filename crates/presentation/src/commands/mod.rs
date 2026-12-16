@@ -1,0 +1,159 @@
+//! Dispatch of commands to use cases; this layer only translates.
+
+mod catalog;
+mod memories;
+mod transfer;
+
+use std::io::{IsTerminal, Read, Write};
+use std::process::ExitCode;
+
+use rustymem_application::{
+    AppError, Clock, CredentialRepository, ListInput, MemoryRepository, MemorySink, MemorySource,
+    SearchIndex, SecretVault, SessionRepository, SettingsRepository, TopicRepository,
+    TranscriptReader, UnitOfWork,
+};
+
+use crate::cli::{Cli, Command};
+use crate::{hooks, messages};
+
+const MAX_STDIN_BYTES: u64 = 1024 * 1024;
+
+/// Every port the commands use, built by the binary.
+pub struct Services<'a> {
+    pub memories: &'a dyn MemoryRepository,
+    pub topics: &'a dyn TopicRepository,
+    pub search: &'a dyn SearchIndex,
+    pub credentials: &'a dyn CredentialRepository,
+    pub secrets: &'a dyn SecretVault,
+    pub settings: &'a dyn SettingsRepository,
+    pub sessions: &'a dyn SessionRepository,
+    pub transcripts: &'a dyn TranscriptReader,
+    pub source: &'a dyn MemorySource,
+    pub sink: &'a dyn MemorySink,
+    pub work: &'a dyn UnitOfWork,
+    pub clock: &'a dyn Clock,
+}
+
+/// Facts about the installation, for `doctor`.
+pub struct Environment {
+    pub database: String,
+    pub schema: u32,
+    pub version: &'static str,
+}
+
+/// Runs a command, prints its output and returns the exit code; hooks always exit with 0.
+pub fn run(cli: &Cli, services: &Services<'_>, environment: &Environment) -> ExitCode {
+    if let Command::Hook { event } = &cli.command {
+        return hooks::run(*event, services);
+    }
+    match execute(cli, services, environment) {
+        Ok(text) => print(&text),
+        Err(error) => {
+            report(&messages::error(&error));
+            ExitCode::from(messages::exit_code(&error))
+        }
+    }
+}
+
+/// Reports a failure to open the database; for hooks it stays silent and exits with 0.
+pub fn fail_startup(cli: &Cli, error: &AppError) -> ExitCode {
+    report(&messages::error(error));
+    if matches!(cli.command, Command::Hook { .. }) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(messages::exit_code(error))
+    }
+}
+
+// Sends each command to its handler.
+fn execute(
+    cli: &Cli,
+    services: &Services<'_>,
+    environment: &Environment,
+) -> Result<String, AppError> {
+    let json = cli.json;
+    match &cli.command {
+        Command::Index => catalog::index(services, json),
+        Command::Find {
+            words,
+            topic,
+            limit,
+        } => memories::find(services, words.join(" "), topic.clone(), *limit, json),
+        Command::Show { names } => memories::show(services, names, json),
+        Command::List {
+            topic,
+            pinned,
+            archived,
+        } => {
+            let input = ListInput {
+                topic: topic.clone(),
+                pinned: *pinned,
+                archived: *archived,
+            };
+            memories::list(services, &input, json)
+        }
+        Command::Add(args) => memories::add(services, args),
+        Command::Edit(args) => memories::edit(services, args),
+        Command::Append { name, text } => memories::append(services, name, text),
+        Command::Rm { name, purge } => memories::remove(services, name, *purge),
+        Command::Restore { name } => memories::restore(services, name),
+        Command::Topics { action } => catalog::topics(services, action.as_ref(), json),
+        Command::Cred { action } => catalog::credentials(services, action, json),
+        Command::Config { action } => catalog::config(services, action.as_ref(), json),
+        Command::Import(args) => transfer::import(services, args),
+        Command::Export { dir } => transfer::export(services, dir),
+        Command::Doctor => transfer::doctor(services, environment),
+        Command::Hook { .. } => Ok(String::new()),
+    }
+}
+
+/// Writes and flushes standard output.
+pub(crate) fn write_out(text: &str) -> std::io::Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+}
+
+/// Writes to standard output; a closed pipe is not an error.
+pub(crate) fn print(text: &str) -> ExitCode {
+    match write_out(text) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(_) => ExitCode::from(1),
+    }
+}
+
+/// Writes one line to standard error; when it is closed there is nowhere else to tell.
+pub(crate) fn report(text: &str) {
+    let mut stderr = std::io::stderr().lock();
+    writeln!(stderr, "rustymem: {text}").unwrap_or_default();
+}
+
+/// Reads at most 1 MiB of standard input; a terminal gives an empty text.
+pub(crate) fn piped_input() -> Result<String, AppError> {
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        return Ok(String::new());
+    }
+    let mut bytes = Vec::new();
+    stdin
+        .lock()
+        .take(MAX_STDIN_BYTES)
+        .read_to_end(&mut bytes)
+        .map_err(|error| AppError::Files {
+            detail: error.to_string(),
+        })?;
+    String::from_utf8(bytes).map_err(|_| AppError::Files {
+        detail: "standard input is not UTF-8".to_owned(),
+    })
+}
+
+/// A text argument where `-` means standard input.
+pub(crate) fn text_or_stdin(value: &str) -> Result<String, AppError> {
+    if value == "-" {
+        piped_input()
+    } else {
+        Ok(value.to_owned())
+    }
+}

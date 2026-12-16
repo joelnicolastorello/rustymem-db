@@ -1,0 +1,19 @@
+[package]
+name = "rustymem-presentation"
+description = "Command line, hook entry points and messages of rustymem-db."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+rustymem-domain.workspace = true
+rustymem-application.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

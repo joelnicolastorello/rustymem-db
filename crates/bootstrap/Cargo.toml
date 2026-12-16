@@ -1,0 +1,28 @@
+[package]
+name = "rustymem-db"
+description = "Long-term memory for AI coding assistants in SQLite, with token-frugal indexes and keychain-backed credentials."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "../../README.md"
+keywords = ["memory", "claude", "sqlite", "cli", "ai"]
+categories = ["command-line-utilities", "database"]
+
+[[bin]]
+name = "rustymem"
+path = "src/main.rs"
+
+[dependencies]
+rustymem-application.workspace = true
+rustymem-infrastructure.workspace = true
+rustymem-presentation.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
