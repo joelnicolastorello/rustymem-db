@@ -27,6 +27,7 @@ decisions 0006 to 0009. What the fixes did not cover:
 ## Published
 
 Public at https://github.com/joelnicolastorello/rustymem-db since 2026-12-16; tag `v0.2.0` runs
-the release workflow. Checked with Codex CLI 0.177: its default sandbox blocks the database
+the release workflow. GitHub cancelled the x86_64-apple-darwin job twice for lack of macOS
+runners, so that 0.2.0 asset was built on the maintainer's Mac and uploaded by hand. Checked with Codex CLI 0.177: its default sandbox blocks the database
 (documented in the README); with the data folder as a writable root memories work, but the
 keychain stays hidden, so secrets need full access.
