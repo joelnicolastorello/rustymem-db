@@ -28,15 +28,7 @@ decisions 0006 to 0009. What the fixes did not cover:
 
 ## Published
 
-Private again since 2026-12-17 until the pending work below is polished (it was public on
+Private again since 2026-12-17 until it is polished (it was public on
 2026-12-16): https://github.com/joelnicolastorello/rustymem-db; tag `v0.3.0` (2026-12-17, all five assets built by GitHub) runs
 the release workflow. GitHub cancelled the x86_64-apple-darwin job twice for lack of macOS
 runners, so that 0.2.0 asset was built on the maintainer's Mac and uploaded by hand.
-
-## Pending (to polish before announcing it more widely)
-
-- Windows and Linux keychains and `install.ps1` are still untested (no machine here).
-- Codex sandbox: the keychain stays out of reach there (the message now says so); a broker
-  outside the sandbox would be needed for secrets.
-- Never run a development build against the real database: use `--db` or `RUSTYMEM_DB` with a
-  throwaway file (on 2026-12-17 a `cargo run -- index` moved the real database to schema 2).
