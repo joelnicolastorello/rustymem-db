@@ -1,12 +1,23 @@
 {
-  "description": "Loads the compact memory index at every session start (also after compaction) and reminds Claude to save after a busy stretch without saving.",
+  "description": "Loads the compact memory index at every session start (also after compaction) and nudges Claude to save, at the next prompt or after a compaction, after a stretch of work without saving.",
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/rustymem\" hook session-start",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/rustymem\" hook session-start || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/rustymem\" hook user-prompt-submit || true",
             "timeout": 10
           }
         ]
@@ -17,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/rustymem\" hook stop",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/rustymem\" hook stop || true",
             "timeout": 10
           }
         ]

@@ -32,8 +32,7 @@ pub(super) fn show(
     names: &[String],
     json: bool,
 ) -> Result<String, AppError> {
-    let memories =
-        MemoryQueries::new(services.memories, services.topics, services.settings).show(names)?;
+    let memories = MemoryQueries::new(services.memories, services.clock).show(names)?;
     if json {
         views::json(&memories.iter().map(MemoryView::from).collect::<Vec<_>>())
     } else {
@@ -47,8 +46,7 @@ pub(super) fn list(
     input: &ListInput,
     json: bool,
 ) -> Result<String, AppError> {
-    let memories =
-        MemoryQueries::new(services.memories, services.topics, services.settings).list(input)?;
+    let memories = MemoryQueries::new(services.memories, services.clock).list(input)?;
     if json {
         views::json(&memories.iter().map(SummaryView::from).collect::<Vec<_>>())
     } else {

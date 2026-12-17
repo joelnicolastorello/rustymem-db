@@ -1,7 +1,7 @@
 //! JSON shapes for `--json`.
 
 use rustymem_application::{
-    AppError, MemorySummary, SearchResults, SessionIndex, TopicContents, TopicSummary,
+    AppError, FolderIndex, MemorySummary, SearchResults, SessionIndex, TopicContents, TopicSummary,
 };
 use rustymem_domain::{Credential, Memory, SecretState};
 use serde::Serialize;
@@ -60,7 +60,17 @@ pub(crate) struct ResultsView<'a> {
 #[derive(Serialize)]
 pub(crate) struct IndexView<'a> {
     pinned: Vec<SummaryView<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    here: Option<HereView<'a>>,
     topics: Vec<TopicView<'a>>,
+}
+
+/// The names kept for the working folder.
+#[derive(Serialize)]
+pub(crate) struct HereView<'a> {
+    topic: &'a str,
+    memories: Vec<&'a str>,
+    credentials: Vec<&'a str>,
 }
 
 /// One topic with its contents.
@@ -154,7 +164,26 @@ impl<'a> From<&'a SessionIndex> for IndexView<'a> {
     fn from(index: &'a SessionIndex) -> Self {
         Self {
             pinned: index.pinned.iter().map(SummaryView::from).collect(),
+            here: index.here.as_ref().map(HereView::from),
             topics: index.topics.iter().map(TopicView::from).collect(),
+        }
+    }
+}
+
+impl<'a> From<&'a FolderIndex> for HereView<'a> {
+    fn from(folder: &'a FolderIndex) -> Self {
+        Self {
+            topic: folder.topic.as_str(),
+            memories: folder
+                .memories
+                .iter()
+                .map(rustymem_domain::MemoryName::as_str)
+                .collect(),
+            credentials: folder
+                .credentials
+                .iter()
+                .map(rustymem_domain::CredentialName::as_str)
+                .collect(),
         }
     }
 }

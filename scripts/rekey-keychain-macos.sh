@@ -5,6 +5,7 @@
 # binary is identified by the hash of its code, so a rebuilt one would get a password prompt for
 # every secret. This script reads each secret with the old binary, deletes its item, stores it
 # again with the new binary and checks it, so the new binary reads them without prompts.
+# Builds signed by the same Apple team share their items, so between them there is nothing to do.
 #
 # Usage: sh scripts/rekey-keychain-macos.sh OLD_BINARY NEW_BINARY
 #   OLD_BINARY  the binary that saved the secrets; keep a copy before installing a new build.
@@ -36,6 +37,11 @@ cdhash_of() {
     codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'
 }
 
+# Prints the team identifier of a binary, or nothing when it has none (ad-hoc or unsigned).
+team_of() {
+    codesign -dvvv "$1" 2>&1 | sed -n 's/^TeamIdentifier=//p' | grep -v '^not set$' || true
+}
+
 # Prints the secret of a credential followed by "x", so trailing line breaks survive capture.
 reveal() {
     "$1" --db "$2" cred show "$3" --reveal && printf x
@@ -54,10 +60,14 @@ restore() {
         fail "could not put back the secret of $1; it was read but not stored again."
 }
 
-# Deletes the old item and stores the secret with the new binary; puts it back on failure.
+# Deletes the old item, with the new binary first because macOS can refuse the old one, and
+# stores the secret with the new binary; puts it back on failure.
 move_secret() {
-    "$OLD" --db "$OLD_DB" cred rm "$1" >/dev/null ||
-        fail "could not delete the old keychain item of $1; nothing was changed."
+    "$NEW" --db "$NEW_DB" cred add "$1" >/dev/null 2>&1 || true
+    if ! "$NEW" --db "$NEW_DB" cred rm "$1" >/dev/null 2>&1; then
+        "$OLD" --db "$OLD_DB" cred rm "$1" >/dev/null ||
+            fail "could not delete the old keychain item of $1; nothing was changed."
+    fi
     if printf '%s' "${2%x}" | "$NEW" --db "$NEW_DB" cred add "$1" --secret-stdin >/dev/null &&
         same_secret "$1" "$2"; then
         printf '%s\n' "$1" >>"$DONE"
@@ -101,6 +111,11 @@ check_binaries() {
     [ -n "$old_hash" ] && [ -n "$new_hash" ] || fail "could not read the code hash of both binaries."
     if [ "$old_hash" = "$new_hash" ]; then
         say "Both binaries are the same build; nothing to do."
+        exit 0
+    fi
+    old_team=$(team_of "$1")
+    if [ -n "$old_team" ] && [ "$old_team" = "$(team_of "$2")" ]; then
+        say "Both binaries are signed by team $old_team, which owns the keychain items; nothing to do."
         exit 0
     fi
 }

@@ -41,7 +41,7 @@ jobs:
         shell: bash
         run: |
           asset="rustymem-${{ matrix.target }}.tar.gz"
-          tar -czf "$asset" -C "target/${{ matrix.target }}/release" rustymem
+          tar -czf "$asset" -C "target/${{ matrix.target }}/release" rustymem -C "$GITHUB_WORKSPACE/scripts" rekey-keychain-macos.sh
           if command -v shasum >/dev/null 2>&1; then
             shasum -a 256 "$asset" | cut -d ' ' -f 1 > "$asset.sha256"
           else

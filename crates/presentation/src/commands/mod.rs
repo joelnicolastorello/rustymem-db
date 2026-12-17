@@ -2,6 +2,7 @@
 
 mod catalog;
 mod memories;
+mod migrate;
 mod transfer;
 
 use std::io::{IsTerminal, Read, Write};
@@ -9,11 +10,12 @@ use std::process::ExitCode;
 
 use rustymem_application::{
     AppError, BackupFolder, Clock, CredentialRepository, DatabaseBackup, ListInput,
-    MemoryRepository, MemorySink, MemorySource, SearchIndex, SecretVault, SessionRepository,
-    SettingsRepository, TopicRepository, TranscriptReader, UnitOfWork,
+    MemoryRepository, MemorySink, MemorySource, MigrationArchive, ProgramRunner, SearchIndex,
+    SecretVault, SessionRepository, SettingsRepository, SignatureInspector, TopicRepository,
+    TranscriptReader, UnitOfWork,
 };
 
-use crate::cli::{Cli, Command, HookEvent};
+use crate::cli::{Cli, Command, CredAction, HookEvent};
 use crate::{hooks, messages};
 
 const MAX_STDIN_BYTES: u64 = 1024 * 1024;
@@ -31,9 +33,12 @@ pub struct Services<'a> {
     pub source: &'a dyn MemorySource,
     pub sink: &'a dyn MemorySink,
     pub database: &'a dyn DatabaseBackup,
+    pub archive: &'a dyn MigrationArchive,
     pub backups: &'a dyn BackupFolder,
     pub work: &'a dyn UnitOfWork,
     pub clock: &'a dyn Clock,
+    pub programs: &'a dyn ProgramRunner,
+    pub signatures: &'a dyn SignatureInspector,
 }
 
 /// Facts about the installation, for `doctor`.
@@ -41,6 +46,8 @@ pub struct Environment {
     pub database: String,
     pub schema: u32,
     pub version: &'static str,
+    /// The Codex sandbox variable is set, so the keychain may be out of reach.
+    pub codex_sandbox: bool,
 }
 
 /// Runs a command, prints its output and returns the exit code; hooks always exit with 0.
@@ -48,13 +55,25 @@ pub fn run(cli: &Cli, services: &Services<'_>, environment: &Environment) -> Exi
     if let Command::Hook { event } = &cli.command {
         return hooks::run(*event, services);
     }
+    if let Command::Cred {
+        action: CredAction::Exec { name, env, command },
+    } = &cli.command
+    {
+        return match catalog::exec(services, name, env, command) {
+            Ok(code) => ExitCode::from(code),
+            Err(error) => fail(&error, environment),
+        };
+    }
     match execute(cli, services, environment) {
         Ok(text) => print(&text),
-        Err(error) => {
-            report(&messages::error(&error));
-            ExitCode::from(messages::exit_code(&error))
-        }
+        Err(error) => fail(&error, environment),
     }
+}
+
+/// Reports a failed command and returns its exit code.
+fn fail(error: &AppError, environment: &Environment) -> ExitCode {
+    report(&messages::error_in(error, environment.codex_sandbox));
+    ExitCode::from(messages::exit_code(error))
 }
 
 /// Reports a failure to open the database; hooks exit with 0, and the session start hook also
@@ -79,7 +98,7 @@ fn execute(
 ) -> Result<String, AppError> {
     let json = cli.json;
     match &cli.command {
-        Command::Index => catalog::index(services, json),
+        Command::Index { here } => catalog::index(services, here.as_deref(), json),
         Command::Find {
             words,
             topic,
@@ -90,11 +109,15 @@ fn execute(
             topic,
             pinned,
             archived,
+            unused,
+            days,
         } => {
             let input = ListInput {
                 topic: topic.clone(),
                 pinned: *pinned,
                 archived: *archived,
+                unused: *unused,
+                days: *days,
             };
             memories::list(services, &input, json)
         }
@@ -109,6 +132,7 @@ fn execute(
         Command::Import(args) => transfer::import(services, args),
         Command::Export { dir } => transfer::export(services, dir),
         Command::Backup { file } => transfer::backup(services, file),
+        Command::Migrate { action } => migrate::run(services, environment, action),
         Command::Doctor => transfer::doctor(services, environment),
         Command::Hook { .. } => Ok(String::new()),
     }

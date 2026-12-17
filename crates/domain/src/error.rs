@@ -19,9 +19,13 @@ pub enum Field {
     Secret,
     SearchText,
     ResultLimit,
+    UnusedDays,
     SettingKey,
     SettingValue,
     BackupFile,
+    EnvVarName,
+    Program,
+    Passphrase,
 }
 
 /// Why a value was rejected.
@@ -35,6 +39,7 @@ pub enum Reason {
     OutOfRange { min: u32, max: u32 },
     NotAbsolute,
     Unknown,
+    Mismatch,
 }
 
 /// A value that broke a domain rule.

@@ -4,22 +4,30 @@ mod autosave;
 mod backup;
 mod credential;
 mod error;
+mod folder;
 mod memory;
+mod passphrase;
 mod search;
 mod settings;
+mod shell;
 mod text;
 mod time;
 
 pub use autosave::{
-    Activity, AutosaveDecision, AutosaveMode, AutosavePolicy, ReminderLimit, ReminderThreshold,
-    SessionId, SessionProgress, StopState,
+    Activity, AutosaveDecision, AutosaveMode, AutosavePolicy, Moment, ReminderLimit,
+    ReminderThreshold, SessionId, SessionProgress, ToolCall,
 };
-pub use backup::{BackupDir, BackupKeep, BackupPolicy, DailyBackupName, expired_backups};
+pub use backup::{
+    BackupDir, BackupKeep, BackupPolicy, DailyBackupName, backups_are_stale, expired_backups,
+};
 pub use credential::{
-    Credential, CredentialKind, CredentialName, Host, Port, SecretState, SecretValue, Username,
+    Credential, CredentialKind, CredentialName, DEFAULT_SECRET_VARIABLE, EnvVarName, Host, Port,
+    SecretState, SecretValue, Username,
 };
 pub use error::{DomainError, Field, Reason};
-pub use memory::{Memory, MemoryKind, Pin, Status};
+pub use folder::topic_for_folder;
+pub use memory::{Memory, MemoryKind, Pin, Status, UnusedDays};
+pub use passphrase::Passphrase;
 pub use search::{ResultLimit, SearchText};
 pub use settings::{IndexBudget, SettingKey, Settings};
 pub use text::{Body, Description, MemoryName, TopicName};

@@ -1,16 +1,17 @@
 //! Ports: what the use cases need from the outside world.
 
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use rustymem_domain::{
-    Credential, CredentialName, DailyBackupName, Description, Memory, MemoryName, SecretValue,
-    SessionId, SettingKey, Settings, Timestamp, TopicName,
+    Credential, CredentialName, DailyBackupName, Description, EnvVarName, Memory, MemoryName,
+    Passphrase, SecretValue, SessionId, SettingKey, Settings, Timestamp, TopicName,
 };
 
 use crate::error::AppError;
 use crate::views::{
-    ExportBundle, MemoryFilter, MemorySummary, RawMapping, RawMemory, SearchQuery, SearchResults,
-    SessionState, TopicSummary, TranscriptDelta,
+    BinarySignature, ExportBundle, MemoryFilter, MemorySummary, MigrationPayload, RawMapping,
+    RawMemory, SearchQuery, SearchResults, SessionState, TopicSummary, TranscriptDelta,
 };
 
 /// Stored memories.
@@ -25,6 +26,8 @@ pub trait MemoryRepository {
     fn purge(&self, name: &MemoryName) -> Result<(), AppError>;
     /// Lists the summaries that match a filter, ordered by topic and name.
     fn summaries(&self, filter: &MemoryFilter) -> Result<Vec<MemorySummary>, AppError>;
+    /// Counts one read of each memory at a moment; a name that does not exist is ignored.
+    fn record_reads(&self, names: &[MemoryName], at: Timestamp) -> Result<(), AppError>;
     /// Every memory with its body, for export.
     fn all(&self) -> Result<Vec<Memory>, AppError>;
 }
@@ -70,8 +73,25 @@ pub trait SecretVault {
     fn read(&self, name: &CredentialName) -> Result<Option<SecretValue>, AppError>;
     /// Deletes a secret; a missing one is not an error.
     fn delete(&self, name: &CredentialName) -> Result<(), AppError>;
-    /// Checks that the keychain answers.
-    fn check(&self) -> Result<(), AppError>;
+}
+
+/// Starts programs for `cred exec`.
+pub trait ProgramRunner {
+    /// Runs a program with the secret in one environment variable, sharing standard input,
+    /// output and error; returns its exit code (128 plus the signal when a signal ended it).
+    fn run(
+        &self,
+        program: &OsStr,
+        args: &[OsString],
+        variable: &EnvVarName,
+        secret: &SecretValue,
+    ) -> Result<u8, AppError>;
+}
+
+/// Tells who signed the running program.
+pub trait SignatureInspector {
+    /// The signature of the running binary.
+    fn inspect(&self) -> BinarySignature;
 }
 
 /// Stored settings.
@@ -122,6 +142,26 @@ pub trait MemorySink {
 pub trait DatabaseBackup {
     /// Writes a copy to a new file, creating its folder; an existing file fails with `AlreadyExists`.
     fn copy_to(&self, file: &Path) -> Result<(), AppError>;
+    /// A consistent copy of the whole database, as the bytes of a database file.
+    fn snapshot(&self) -> Result<Vec<u8>, AppError>;
+    /// Replaces the contents of the open database with an image, after checking that the image
+    /// is sound and not from a newer schema, and upgrades an older schema; a bad image fails
+    /// with `Bundle(DatabaseImage)` before anything changes.
+    fn restore(&self, image: &[u8]) -> Result<(), AppError>;
+}
+
+/// Encrypted migration bundles on disk.
+pub trait MigrationArchive {
+    /// Seals the payload with the passphrase into a new file, never overwriting one, and returns
+    /// the size of the file; a failed write leaves no partial file.
+    fn write(
+        &self,
+        file: &Path,
+        payload: &MigrationPayload,
+        passphrase: &Passphrase,
+    ) -> Result<u64, AppError>;
+    /// Opens a bundle; a wrong passphrase and a damaged file fail the same way.
+    fn read(&self, file: &Path, passphrase: &Passphrase) -> Result<MigrationPayload, AppError>;
 }
 
 /// The folder that holds the automatic daily backups.

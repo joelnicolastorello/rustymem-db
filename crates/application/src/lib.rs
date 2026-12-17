@@ -5,6 +5,7 @@ mod backup;
 mod credentials;
 mod error;
 mod memories;
+mod migration;
 mod ports;
 mod search;
 mod settings;
@@ -13,24 +14,30 @@ mod transaction;
 mod transfer;
 mod views;
 
-pub use autosave::{ObserveStop, PruneSessions, StopInput};
+pub use autosave::{ObserveInput, ObserveTranscript, PruneSessions};
 pub use backup::{BackupDatabase, DailyBackupOutcome, RunDailyBackup};
-pub use credentials::{CredentialQueries, RemoveCredential, SaveCredential, SaveCredentialInput};
-pub use error::{AppError, Entity};
+pub use credentials::{
+    CredentialQueries, ExecInput, ExecWithSecret, ProbeKeychain, RemoveCredential, SaveCredential,
+    SaveCredentialInput,
+};
+pub use error::{AppError, BundleFailure, Entity};
 pub use memories::{
     AddMemory, AddMemoryInput, AppendMemory, ChangeMemoryStatus, EditMemory, EditMemoryInput,
-    ListInput, MemoryQueries, StatusChange,
+    IndexQueries, ListInput, MemoryQueries, StatusChange,
 };
+pub use migration::{ExportMigration, ImportMigration, MigrationImportInput};
 pub use ports::{
     BackupFolder, Clock, CredentialRepository, DatabaseBackup, MemoryRepository, MemorySink,
-    MemorySource, SearchIndex, SecretVault, SessionRepository, SettingsRepository, TopicRepository,
-    TranscriptReader, UnitOfWork,
+    MemorySource, MigrationArchive, ProgramRunner, SearchIndex, SecretVault, SessionRepository,
+    SettingsRepository, SignatureInspector, TopicRepository, TranscriptReader, UnitOfWork,
 };
 pub use search::{Search, SearchInput};
 pub use settings::{ChangeSetting, SettingsQuery};
 pub use topics::{DescribeTopic, TopicQueries};
 pub use transfer::{ExportMemories, ImportInput, ImportMemories, ImportReport, Skipped};
 pub use views::{
-    ExportBundle, MemoryFilter, MemorySummary, RawMapping, RawMemory, SearchQuery, SearchResults,
-    SessionIndex, SessionState, TopicContents, TopicSummary, TranscriptDelta,
+    BinarySignature, ExportBundle, ExportedMigration, FolderIndex, ImportedMigration,
+    KeychainProbe, MemoryFilter, MemorySummary, MigrationPayload, MigrationSecret, ProbeStep,
+    RawMapping, RawMemory, SearchQuery, SearchResults, SessionIndex, SessionState, TopicContents,
+    TopicSummary, TranscriptDelta,
 };

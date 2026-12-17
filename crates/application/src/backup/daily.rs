@@ -101,6 +101,12 @@ mod tests {
             self.copies.borrow_mut().push(file.to_path_buf());
             Ok(())
         }
+        fn snapshot(&self) -> Result<Vec<u8>, AppError> {
+            Ok(Vec::new())
+        }
+        fn restore(&self, _: &[u8]) -> Result<(), AppError> {
+            Ok(())
+        }
     }
 
     impl BackupFolder for Fakes {

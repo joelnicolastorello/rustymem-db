@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -11,12 +11,12 @@ repository = "https://github.com/joelnicolastorello/rustymem-db"
 authors = ["rustymem-db contributors"]
 
 [workspace.dependencies]
-rustymem-domain = { path = "crates/domain", version = "0.2.0" }
-rustymem-application = { path = "crates/application", version = "0.2.0" }
-rustymem-infrastructure = { path = "crates/infrastructure", version = "0.2.0" }
-rustymem-presentation = { path = "crates/presentation", version = "0.2.0" }
+rustymem-domain = { path = "crates/domain", version = "0.3.0" }
+rustymem-application = { path = "crates/application", version = "0.3.0" }
+rustymem-infrastructure = { path = "crates/infrastructure", version = "0.3.0" }
+rustymem-presentation = { path = "crates/presentation", version = "0.3.0" }
 thiserror = "2.0.21"
-rusqlite = { version = "0.44.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled", "backup"] }
 keyring = "4.2.0"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -25,6 +25,10 @@ directories = "6.0.0"
 rpassword = "7.5.5"
 tempfile = "3.27.0"
 proptest = "1.12.0"
+chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
+argon2 = { version = "0.5.3", default-features = false, features = ["alloc"] }
+getrandom = "0.4"
+zeroize = { version = "1.8", features = ["serde"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

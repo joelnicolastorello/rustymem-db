@@ -5,7 +5,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use rustymem_application::{AppError, TranscriptDelta, TranscriptReader};
-use rustymem_domain::Activity;
+use rustymem_domain::{Activity, ToolCall};
 use serde_json::Value;
 
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
@@ -82,7 +82,10 @@ fn count_line(activity: Activity, line: &[u8]) -> Activity {
         .iter()
         .filter(|item| item["type"] == "tool_use")
         .fold(activity, |sum, item| {
-            sum.with_call(item.pointer("/input/command").and_then(Value::as_str))
+            sum.with_call(ToolCall {
+                name: item["name"].as_str().unwrap_or_default(),
+                command: item.pointer("/input/command").and_then(Value::as_str),
+            })
         })
 }
 
@@ -92,7 +95,7 @@ mod tests {
 
     use super::*;
 
-    const CALL: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}"#;
+    const CALL: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"cargo build"}}]}}"#;
     const SAVE: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"rustymem add a"}}]}}"#;
 
     #[test]
@@ -108,6 +111,15 @@ mod tests {
         let second = reader.read_since(file.path(), first.next_offset).unwrap();
         assert_eq!(second.activity.calls(), 1);
         assert_eq!(second.activity.calls_after_save(), None);
+    }
+
+    #[test]
+    fn reads_and_unnamed_calls_are_not_work() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let read = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/a"}},{"type":"tool_use","input":{"command":"cargo build"}},{"type":"tool_use","name":"Edit","input":{}}]}}"#;
+        writeln!(file, "{read}\n{CALL}").unwrap();
+        let delta = JsonlTranscripts::new().read_since(file.path(), 0).unwrap();
+        assert_eq!(delta.activity.calls(), 2);
     }
 
     #[test]

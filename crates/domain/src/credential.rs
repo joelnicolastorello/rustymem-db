@@ -9,6 +9,10 @@ use crate::time::Timestamp;
 const HOST_MAX: usize = 253;
 const USERNAME_MAX: usize = 128;
 const SECRET_MAX_BYTES: usize = 8 * 1024;
+const ENV_VAR_MAX: usize = 64;
+
+/// Variable that `cred exec` fills when no other name is given.
+pub const DEFAULT_SECRET_VARIABLE: &str = "RUSTYMEM_SECRET";
 
 /// Unique name of a credential, also the key of its secret in the system keychain.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -171,6 +175,37 @@ impl fmt::Debug for SecretValue {
     }
 }
 
+/// Name of an environment variable: `^[A-Za-z_][A-Za-z0-9_]{0,63}$`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvVarName(String);
+
+impl EnvVarName {
+    /// Validates a variable name.
+    pub fn new(value: &str) -> Result<Self, DomainError> {
+        let mut chars = value.chars();
+        let Some(first) = chars.next() else {
+            return Err(DomainError::new(Field::EnvVarName, Reason::Empty));
+        };
+        if value.len() > ENV_VAR_MAX {
+            return Err(DomainError::new(
+                Field::EnvVarName,
+                Reason::TooLong { max: ENV_VAR_MAX },
+            ));
+        }
+        let starts_well = first.is_ascii_alphabetic() || first == '_';
+        if !starts_well || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(DomainError::new(Field::EnvVarName, Reason::BadCharacter));
+        }
+        Ok(Self(value.to_owned()))
+    }
+
+    /// The name as text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Whether a secret was saved in the system keychain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecretState {
@@ -203,6 +238,25 @@ mod tests {
         assert_eq!(secret.expose(), "p4ss");
         assert_eq!(format!("{secret:?}"), "SecretValue(<hidden>)");
         assert_eq!(SecretValue::new("\n").unwrap_err().reason, Reason::Empty);
+    }
+
+    #[test]
+    fn variable_names_follow_the_shell_rule() {
+        for good in ["RUSTYMEM_SECRET", "_x", "a1", &"A".repeat(64)] {
+            assert!(EnvVarName::new(good).is_ok(), "{good}");
+        }
+        for bad in ["1BAD", "A-B", "A B", "ñ", "A=B", "A\0"] {
+            assert_eq!(
+                EnvVarName::new(bad).unwrap_err().reason,
+                Reason::BadCharacter,
+                "{bad}"
+            );
+        }
+        assert_eq!(EnvVarName::new("").unwrap_err().reason, Reason::Empty);
+        assert_eq!(
+            EnvVarName::new(&"A".repeat(65)).unwrap_err().reason,
+            Reason::TooLong { max: 64 }
+        );
     }
 
     #[test]

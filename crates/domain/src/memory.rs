@@ -1,6 +1,6 @@
 //! Memory aggregate.
 
-use crate::error::{DomainError, Field, Reason};
+use crate::error::{DomainError, Field, Reason, parse_in_range};
 use crate::text::{Body, Description, MemoryName, TopicName};
 use crate::time::Timestamp;
 
@@ -97,9 +97,38 @@ pub struct Memory {
     pub updated: Timestamp,
 }
 
+/// Days without a read or an update after which a memory counts as unused, from 1 to 3650.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnusedDays(u32);
+
+impl UnusedDays {
+    /// Days used when none is given.
+    const DEFAULT: u32 = 60;
+
+    /// Checks a number of days; `None` gives 60.
+    pub fn new(days: Option<u32>) -> Result<Self, DomainError> {
+        let days = days.unwrap_or(Self::DEFAULT);
+        parse_in_range(&days.to_string(), Field::UnusedDays, 1, 3650).map(Self)
+    }
+
+    /// The number of days.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unused_days_default_to_sixty_and_stay_in_range() {
+        assert_eq!(UnusedDays::new(None).unwrap().get(), 60);
+        assert_eq!(UnusedDays::new(Some(3650)).unwrap().get(), 3650);
+        assert!(UnusedDays::new(Some(0)).is_err());
+        assert!(UnusedDays::new(Some(3651)).is_err());
+    }
 
     #[test]
     fn kinds_round_trip_and_reject_unknown() {

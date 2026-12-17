@@ -33,11 +33,6 @@ impl<'a> CredentialQueries<'a> {
         self.credentials.list(topic.as_ref())
     }
 
-    /// Whether the system keychain answers.
-    pub fn keychain_status(&self) -> Result<(), AppError> {
-        self.secrets.check()
-    }
-
     /// The secret of a credential, read from the keychain.
     pub fn reveal(&self, name: &str) -> Result<SecretValue, AppError> {
         let credential = self.show(name)?;

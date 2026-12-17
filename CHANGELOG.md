@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.3.0 (2026-12-17)
+
+- macOS: `scripts/install-local-macos.sh` builds, signs with an Apple Development identity and
+  installs; builds of the same team read the secrets without prompts, so later updates move
+  nothing. `install.sh` installs by a rename, keeps the replaced binary and moves the secrets
+  itself with `rekey-keychain-macos.sh`, now inside the macOS archives. The move deletes old
+  items with the new binary, because the old one can be refused (decision 0011).
+- Hooks end with `|| true`, so a binary older than the plugin can never block a prompt.
+- New `rustymem migrate export FILE` and `rustymem migrate import FILE [--replace]`: one file,
+  sealed with a passphrase (Argon2id and XChaCha20-Poly1305), carries the whole database and every
+  keychain secret to a new machine or a reinstall. The passphrase comes from `--passphrase-stdin`
+  or a hidden prompt, never an argument. Import refuses a database that holds data unless
+  `--replace` is given, which keeps a copy of the current one first. A wrong passphrase, a damaged
+  file or an unsupported bundle exit with code 5 (decision 0014).
+- The `doctor` tests no longer need a working keychain.
+- New `rustymem cred exec NAME [--env VAR] -- PROGRAM [ARGS...]`: runs a program with the secret
+  in an environment variable (default `RUSTYMEM_SECRET`), without a shell, the command line or
+  the terminal, and exits with the program's code (decision 0013).
+- Inside the Codex sandbox (`CODEX_SANDBOX` set), a missing secret or a keychain error says the
+  keychain may be out of reach and the command must run outside the sandbox.
+- `doctor` checks the keychain with a real store, read and delete round trip and, on macOS,
+  prints the code signature of the binary (team or ad-hoc).
+- Index: a `Here (<topic>): ...` line with the names kept for the topic that matches the working
+  folder (the hook's `cwd`), after the pinned lines; it has the lowest budget priority.
+  `rustymem index --here PATH` shows it for a folder (decision 0012).
+- Read counts (schema 2): `show` counts a read for each memory it prints. New
+  `rustymem list --unused [--days N]` lists active, unpinned memories nobody read or updated for
+  N days (1 to 3650, default 60).
+- `doctor` warns when the index uses 90 % or more of its budget and when the newest daily backup
+  is more than two days old or missing.
+- Autosave: only work counts (edit tools and shell commands that are not read-only). The Stop hook
+  no longer blocks; the nudge is context at the next prompt (`hook user-prompt-submit`) and after
+  a compaction. Defaults: 15 work calls, 3 nudges per session (decision 0010).
+
 ## 0.2.0 (2026-12-16)
 
 - Autosave: only saves reset the reminder count (`add`, `append`, `edit`, `cred add`, `import`);

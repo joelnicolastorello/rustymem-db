@@ -1,9 +1,13 @@
 //! Credential use cases.
 
+mod exec;
+mod probe;
 mod queries;
 mod remove;
 mod save;
 
+pub use exec::{ExecInput, ExecWithSecret};
+pub use probe::ProbeKeychain;
 pub use queries::CredentialQueries;
 pub use remove::RemoveCredential;
 pub use save::{SaveCredential, SaveCredentialInput};
@@ -93,9 +97,6 @@ mod tests {
         }
         fn delete(&self, _: &CredentialName) -> Result<(), AppError> {
             self.note("delete secret");
-            Ok(())
-        }
-        fn check(&self) -> Result<(), AppError> {
             Ok(())
         }
     }

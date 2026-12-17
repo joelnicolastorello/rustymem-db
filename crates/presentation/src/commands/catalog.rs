@@ -1,8 +1,12 @@
 //! Index, topic, credential and settings commands.
 
+use std::ffi::OsString;
+use std::path::Path;
+
 use rustymem_application::{
-    AppError, ChangeSetting, CredentialQueries, DescribeTopic, MemoryQueries, RemoveCredential,
-    SaveCredential, SaveCredentialInput, SettingsQuery, TopicQueries,
+    AppError, ChangeSetting, CredentialQueries, DescribeTopic, ExecInput, ExecWithSecret,
+    IndexQueries, RemoveCredential, SaveCredential, SaveCredentialInput, SettingsQuery,
+    TopicQueries,
 };
 use rustymem_domain::SettingKey;
 
@@ -12,9 +16,18 @@ use crate::views::{self, ContentsView, CredentialView, IndexView, TopicView};
 use crate::{messages, render};
 
 /// `index`: what the session start loads.
-pub(super) fn index(services: &Services<'_>, json: bool) -> Result<String, AppError> {
-    let index = MemoryQueries::new(services.memories, services.topics, services.settings)
-        .session_index()?;
+pub(super) fn index(
+    services: &Services<'_>,
+    here: Option<&Path>,
+    json: bool,
+) -> Result<String, AppError> {
+    let index = IndexQueries::new(
+        services.memories,
+        services.topics,
+        services.credentials,
+        services.settings,
+    )
+    .session_index(here)?;
     if json {
         views::json(&IndexView::from(&index))
     } else {
@@ -84,12 +97,28 @@ pub(super) fn credentials(
                 Ok(render::credentials(&list))
             }
         }
+        CredAction::Exec { .. } => Ok(String::new()),
         CredAction::Rm { name } => {
             RemoveCredential::new(services.credentials, services.secrets, services.work)
                 .execute(name)?;
             Ok(messages::saved("credential removed", name))
         }
     }
+}
+
+/// `cred exec`: runs a program with the secret in a variable; returns the program's exit code.
+pub(super) fn exec(
+    services: &Services<'_>,
+    name: &str,
+    variable: &str,
+    command: &[OsString],
+) -> Result<u8, AppError> {
+    let input = ExecInput {
+        name: name.to_owned(),
+        variable: variable.to_owned(),
+        command: command.to_vec(),
+    };
+    ExecWithSecret::new(services.credentials, services.secrets, services.programs).execute(&input)
 }
 
 /// `cred add`: the secret, if any, comes only from standard input or a prompt without echo.

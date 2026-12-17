@@ -1,20 +1,24 @@
 //! Every text the user or the assistant reads, in one place.
 
-use rustymem_application::{AppError, Entity};
+use rustymem_application::{
+    AppError, BinarySignature, BundleFailure, Entity, ExportedMigration, ImportedMigration,
+    KeychainProbe, ProbeStep,
+};
 use rustymem_domain::{DomainError, Field, Reason};
 
 /// Exit codes, shown after the help.
-pub(crate) const EXIT_CODES: &str =
-    "Exit codes: 0 ok, 1 failure, 2 usage, 3 not found, 4 already exists, 5 invalid value.";
+pub(crate) const EXIT_CODES: &str = "Exit codes: 0 ok, 1 failure, 2 usage, 3 not found, 4 already exists, 5 invalid value or unusable migration bundle.";
 
 pub(crate) const INDEX_PINNED: &str = "Pinned:";
 pub(crate) const INDEX_TOPICS: &str = "Topics:";
+pub(crate) const INDEX_ELLIPSIS: &str = "\u{2026}";
 pub(crate) const INDEX_FOOTER: &str = "Use: rustymem find <words> | show <name>... | topics show <topic> | cred show <name> [--reveal]. Save with skill rustymem-db:save (add/append).";
 pub(crate) const NO_MATCHES: &str = "No matches. Try other words or `rustymem topics`.";
 pub(crate) const NOTHING_LISTED: &str = "Nothing to list.";
 pub(crate) const SECRET_STORED: &str = "in keychain (--reveal prints it)";
 pub(crate) const SECRET_ABSENT: &str = "none";
-pub(crate) const KEYCHAIN_OK: &str = "keychain: ok";
+const KEYCHAIN_OK: &str = "keychain: ok (store, read and delete)";
+const SANDBOX_HINT: &str = "the system keychain may be out of reach from this sandbox; run this command outside the sandbox";
 pub(crate) const BACKUPS_OFF: &str =
     "daily backups: off (turn on with rustymem config set backup-dir FOLDER)\n";
 pub(crate) const KEPT_HINT: &str =
@@ -22,14 +26,22 @@ pub(crate) const KEPT_HINT: &str =
 /// No home folder to hold the default database.
 pub const NO_HOME: &str = "no home folder found; pass --db FILE or set RUSTYMEM_DB";
 
-/// Text that the stop hook gives the assistant when it is time to save.
-pub(crate) const AUTOSAVE_REMINDER: &str = "rustymem autosave: you have worked a while without saving memory. Before stopping, save what is durable and not stored yet: decisions, user preferences, project state, where things live, new credentials (`rustymem cred add`). One short fact per memory with `rustymem add`, or `rustymem append` to extend one; follow skill rustymem-db:save. Skip what code, git or docs already record. If nothing qualifies, stop without comment.";
+/// Nudge given as context at a prompt after a stretch of work without saving.
+pub(crate) const AUTOSAVE_REMINDER: &str = "rustymem: the last stretch of work saved nothing to memory. While you handle this message, save what is durable and not stored yet (decisions, user preferences, project state, where things live, new credentials with `rustymem cred add`), following skill rustymem-db:save. Skip what code, git or docs already record. If nothing qualifies, ignore this note and do not mention it.";
+
+/// Nudge added to the index after a compaction that followed work without saving.
+pub(crate) const AUTOSAVE_AFTER_COMPACTION: &str = "\nrustymem: the context was just compacted after work that saved nothing to memory. If the summary above holds durable facts not stored yet, save them now following skill rustymem-db:save; otherwise ignore this note.\n";
 
 /// First line of the session index.
 pub(crate) fn index_header(memories: u32, topics: usize) -> String {
     format!(
         "rustymem memory: {memories} memories in {topics} topics. Look things up here before asking the user."
     )
+}
+
+/// Names kept under the topic of the working folder.
+pub(crate) fn index_here(topic: &str, names: &str) -> String {
+    format!("Here ({topic}): {names}")
 }
 
 /// Line that tells how many index lines did not fit.
@@ -108,6 +120,37 @@ pub(crate) fn backed_up(file: &str) -> String {
     format!("backup written to {file}\n")
 }
 
+/// Prompt for the passphrase of a bundle; `again` asks for the confirmation.
+pub(crate) const fn passphrase_prompt(again: bool) -> &'static str {
+    if again {
+        "Repeat the passphrase: "
+    } else {
+        "Passphrase for the bundle (12 to 1024 characters): "
+    }
+}
+
+/// Result of a migration export.
+pub(crate) fn migration_exported(done: &ExportedMigration, file: &str) -> String {
+    format!(
+        "migration bundle written to {file}: the database and {} secrets, {} bytes. Keep the passphrase: without it the file cannot be opened.\n",
+        done.secrets, done.file_bytes
+    )
+}
+
+/// Result of a migration import.
+pub(crate) fn migration_imported(done: &ImportedMigration) -> String {
+    let mut text = format!(
+        "restored the database ({} bytes) and {} secrets\n",
+        done.database_bytes, done.secrets
+    );
+    if let Some(copy) = &done.safety_copy {
+        text.push_str("the previous database was copied to ");
+        text.push_str(&copy.display().to_string());
+        text.push('\n');
+    }
+    text
+}
+
 /// Installation report of `doctor`, before the index, backups and settings.
 pub(crate) fn doctor(
     environment: &crate::commands::Environment,
@@ -122,10 +165,58 @@ pub(crate) fn doctor(
     )
 }
 
+/// Keychain line of `doctor`, with the sandbox hint when the round trip failed there.
+pub(crate) fn keychain(probe: &KeychainProbe, sandbox: bool) -> String {
+    match probe {
+        KeychainProbe::Working => KEYCHAIN_OK.to_owned(),
+        KeychainProbe::Failed { step, detail } => {
+            let step = match step {
+                ProbeStep::Store => "store",
+                ProbeStep::Read => "read",
+                ProbeStep::Delete => "delete",
+                ProbeStep::Match => "match",
+            };
+            let hint = if sandbox {
+                format!(" ({SANDBOX_HINT})")
+            } else {
+                String::new()
+            };
+            format!("keychain: failed to {step}: {detail}{hint}")
+        }
+    }
+}
+
+/// Signature line of `doctor`; nothing on systems without code signatures.
+pub(crate) fn signature(signature: &BinarySignature) -> String {
+    match signature {
+        BinarySignature::Team(team) => format!(
+            "\nsignature: team {team} (later builds of the same team read the secrets without prompts)"
+        ),
+        BinarySignature::AdHoc => "\nsignature: ad-hoc (a new build must move the secrets: scripts/rekey-keychain-macos.sh)".to_owned(),
+        BinarySignature::Unknown => "\nsignature: unknown".to_owned(),
+        BinarySignature::NotApplicable => String::new(),
+    }
+}
+
 /// Size of the session index against its budget.
 pub(crate) fn index_usage(used: usize, budget: usize) -> String {
     let percent = used.saturating_mul(100) / budget.max(1);
     format!("index: {used} of {budget} characters ({percent} %)\n")
+}
+
+/// Warning that the index is close to its budget.
+pub(crate) fn index_near_budget() -> String {
+    "warning: the index uses 90 % or more of its budget; raise it with `rustymem config set index-budget N` or archive memories with `rustymem rm NAME`\n".to_owned()
+}
+
+/// Warning that the newest daily backup is old or missing.
+pub(crate) fn backup_stale(latest: Option<&str>) -> String {
+    match latest {
+        Some(latest) => format!(
+            "warning: the newest daily backup is {latest}, more than two days old; check that the session start hook runs\n"
+        ),
+        None => "warning: daily backups are on but none exists yet\n".to_owned(),
+    }
 }
 
 /// State of the daily backups in their folder.
@@ -147,6 +238,42 @@ pub(crate) fn error(error: &AppError) -> String {
         AppError::SecretStore { detail } => format!("system keychain error: {detail}"),
         AppError::Storage { detail } => format!("database error: {detail}"),
         AppError::Files { detail } => format!("file error: {detail}"),
+        AppError::Program { program, detail } => format!("cannot run {program}: {detail}"),
+        AppError::Bundle(failure) => bundle_failure(*failure).to_owned(),
+    }
+}
+
+/// Text for a bundle that cannot be used.
+const fn bundle_failure(failure: BundleFailure) -> &'static str {
+    match failure {
+        BundleFailure::NotABundle => "this file is not a rustymem migration bundle",
+        BundleFailure::UnsupportedFormat => {
+            "this bundle was made by a newer rustymem or uses settings this build does not accept; update rustymem"
+        }
+        BundleFailure::WrongPassphraseOrDamaged => {
+            "wrong passphrase, or the bundle file is damaged"
+        }
+        BundleFailure::DatabaseImage => {
+            "the database inside the bundle is damaged or not supported"
+        }
+    }
+}
+
+/// Text for an error; inside the Codex sandbox a missing secret or keychain error says why.
+pub(crate) fn error_in(failure: &AppError, sandbox: bool) -> String {
+    let text = error(failure);
+    let keychain_related = matches!(
+        failure,
+        AppError::SecretStore { .. }
+            | AppError::NotFound {
+                entity: Entity::Secret,
+                ..
+            }
+    );
+    if sandbox && keychain_related {
+        format!("{text} ({SANDBOX_HINT})")
+    } else {
+        text
     }
 }
 
@@ -155,8 +282,11 @@ pub(crate) fn exit_code(error: &AppError) -> u8 {
     match error {
         AppError::NotFound { .. } => 3,
         AppError::AlreadyExists { .. } => 4,
-        AppError::Invalid(_) => 5,
-        AppError::SecretStore { .. } | AppError::Storage { .. } | AppError::Files { .. } => 1,
+        AppError::Invalid(_) | AppError::Bundle(_) => 5,
+        AppError::SecretStore { .. }
+        | AppError::Storage { .. }
+        | AppError::Files { .. }
+        | AppError::Program { .. } => 1,
     }
 }
 
@@ -177,6 +307,7 @@ fn already_exists(entity: Entity, name: &str) -> String {
             format!("folder is not empty: {name} (export into a new or empty folder)")
         }
         Entity::File => format!("file already exists: {name} (choose a new file name)"),
+        Entity::Database => "the database already holds memories or credentials (add --replace to keep a copy of it and replace it)".to_owned(),
         Entity::Topic | Entity::Credential | Entity::Secret => {
             format!("{} already exists: {name}", entity_name(entity))
         }
@@ -192,6 +323,7 @@ fn entity_name(entity: Entity) -> &'static str {
         Entity::Secret => "secret",
         Entity::Folder => "folder",
         Entity::File => "file",
+        Entity::Database => "database",
     }
 }
 
@@ -212,11 +344,15 @@ fn field_name(field: Field) -> &'static str {
         Field::Secret => "secret",
         Field::SearchText => "search words",
         Field::ResultLimit => "limit",
+        Field::UnusedDays => "days",
         Field::SettingKey => {
             "setting (autosave, autosave-threshold, autosave-limit, index-budget, backup-dir, backup-keep)"
         }
         Field::SettingValue => "setting value",
         Field::BackupFile => "backup file name",
+        Field::EnvVarName => "environment variable name",
+        Field::Program => "program",
+        Field::Passphrase => "passphrase",
     }
 }
 
@@ -239,10 +375,14 @@ fn reason(field: Field, reason: Reason) -> String {
             "use lowercase letters, digits, '-', '_' and '.', starting with a letter or digit"
                 .to_owned()
         }
+        Reason::BadCharacter if field == Field::EnvVarName => {
+            "use letters, digits and '_', not starting with a digit".to_owned()
+        }
         Reason::BadCharacter => "it has a character that is not allowed".to_owned(),
         Reason::MultiLine => "it must be a single line".to_owned(),
         Reason::OutOfRange { min, max } => format!("it must be from {min} to {max}"),
         Reason::NotAbsolute => "it must be an absolute folder path, or off".to_owned(),
         Reason::Unknown => "unknown value".to_owned(),
+        Reason::Mismatch => "the two entries differ".to_owned(),
     }
 }

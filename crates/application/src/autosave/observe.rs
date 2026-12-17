@@ -1,30 +1,30 @@
-//! Use case: decide at each stop whether to remind the assistant to save.
+//! Use case: decide at a moment of the session whether to remind the assistant to save.
 
 use std::path::PathBuf;
 
-use rustymem_domain::{AutosaveDecision, SessionId, StopState};
+use rustymem_domain::{AutosaveDecision, Moment, SessionId};
 
 use crate::error::AppError;
 use crate::ports::{Clock, SessionRepository, SettingsRepository, TranscriptReader};
 use crate::views::SessionState;
 
-/// What the stop hook receives.
+/// What the hook receives.
 #[derive(Debug, Clone)]
-pub struct StopInput {
+pub struct ObserveInput {
     pub session_id: String,
     pub transcript: PathBuf,
-    pub stop: StopState,
+    pub moment: Moment,
 }
 
 /// Reads new transcript activity, updates the session and applies the autosave policy.
-pub struct ObserveStop<'a> {
+pub struct ObserveTranscript<'a> {
     sessions: &'a dyn SessionRepository,
     transcripts: &'a dyn TranscriptReader,
     settings: &'a dyn SettingsRepository,
     clock: &'a dyn Clock,
 }
 
-impl<'a> ObserveStop<'a> {
+impl<'a> ObserveTranscript<'a> {
     /// Wires the use case.
     #[must_use]
     pub fn new(
@@ -42,7 +42,7 @@ impl<'a> ObserveStop<'a> {
     }
 
     /// Returns whether to remind, after saving the new session state.
-    pub fn execute(&self, input: &StopInput) -> Result<AutosaveDecision, AppError> {
+    pub fn execute(&self, input: &ObserveInput) -> Result<AutosaveDecision, AppError> {
         let session = SessionId::new(&input.session_id)?;
         let policy = self.settings.load()?.autosave;
         let state = self.sessions.load(&session)?;
@@ -50,7 +50,7 @@ impl<'a> ObserveStop<'a> {
             .transcripts
             .read_since(&input.transcript, state.offset)?;
         let mut progress = state.progress.record(delta.activity);
-        let decision = policy.decide(progress, input.stop);
+        let decision = policy.decide(progress, input.moment);
         if decision == AutosaveDecision::Remind {
             progress = progress.reminded();
         }
@@ -68,7 +68,7 @@ mod tests {
     use std::cell::RefCell;
     use std::path::Path;
 
-    use rustymem_domain::{Activity, SessionProgress, SettingKey, Settings, Timestamp};
+    use rustymem_domain::{Activity, SessionProgress, SettingKey, Settings, Timestamp, ToolCall};
 
     use super::*;
     use crate::views::TranscriptDelta;
@@ -114,17 +114,24 @@ mod tests {
 
     fn calls(commands: &[&str]) -> Activity {
         commands.iter().fold(Activity::default(), |sum, command| {
-            sum.with_call(Some(command))
+            sum.with_call(ToolCall {
+                name: "Bash",
+                command: Some(command),
+            })
         })
     }
 
     fn run(fakes: &Fakes) -> AutosaveDecision {
-        let input = StopInput {
+        run_at(fakes, Moment::PromptSubmitted)
+    }
+
+    fn run_at(fakes: &Fakes, moment: Moment) -> AutosaveDecision {
+        let input = ObserveInput {
             session_id: "s-1".to_owned(),
             transcript: PathBuf::from("/tmp/t.jsonl"),
-            stop: StopState::Fresh,
+            moment,
         };
-        ObserveStop::new(fakes, fakes, fakes, fakes)
+        ObserveTranscript::new(fakes, fakes, fakes, fakes)
             .execute(&input)
             .unwrap()
     }
@@ -134,7 +141,7 @@ mod tests {
         let fakes = Fakes {
             state: RefCell::new(SessionState::default()),
             delta: TranscriptDelta {
-                activity: calls(&["ls"; 30]),
+                activity: calls(&["make"; 30]),
                 next_offset: 900,
             },
         };
@@ -155,10 +162,46 @@ mod tests {
         let fakes = Fakes {
             state: RefCell::new(SessionState::default()),
             delta: TranscriptDelta {
-                activity: calls(&["rustymem add x -t y -d z", "ls"]),
+                activity: calls(&["rustymem add x -t y -d z", "make"]),
                 next_offset: 10,
             },
         };
         assert_eq!(run(&fakes), AutosaveDecision::Continue);
+    }
+
+    #[test]
+    fn the_end_of_a_turn_only_counts() {
+        let fakes = Fakes {
+            state: RefCell::new(SessionState::default()),
+            delta: TranscriptDelta {
+                activity: calls(&["make"; 30]),
+                next_offset: 5,
+            },
+        };
+        assert_eq!(
+            run_at(&fakes, Moment::TurnEnded),
+            AutosaveDecision::Continue
+        );
+        assert_eq!(fakes.state.borrow().progress.calls_since_save, 30);
+        assert_eq!(fakes.state.borrow().progress.reminders, 0);
+    }
+
+    #[test]
+    fn a_compaction_reminds_after_little_work_and_a_prompt_does_not() {
+        let little = || Fakes {
+            state: RefCell::new(SessionState::default()),
+            delta: TranscriptDelta {
+                activity: calls(&["make"; 2]),
+                next_offset: 5,
+            },
+        };
+        assert_eq!(
+            run_at(&little(), Moment::PromptSubmitted),
+            AutosaveDecision::Continue
+        );
+        assert_eq!(
+            run_at(&little(), Moment::Compacted),
+            AutosaveDecision::Remind
+        );
     }
 }

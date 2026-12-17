@@ -15,7 +15,10 @@ use std::path::Path;
 use rusqlite::Connection;
 use rustymem_application::AppError;
 
-const MIGRATIONS: [&str; 1] = [include_str!("schema/0001_initial.sql")];
+const MIGRATIONS: [&str; 2] = [
+    include_str!("schema/0001_initial.sql"),
+    include_str!("schema/0002_read_counts.sql"),
+];
 const BUSY_TIMEOUT_MS: i64 = 5_000;
 
 /// The database; it implements every storage port.
@@ -144,4 +147,54 @@ fn restrict_file(path: &Path) -> Result<(), AppError> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::Connection;
+    use rustymem_application::MemoryRepository;
+    use rustymem_domain::MemoryName;
+
+    use super::*;
+
+    #[test]
+    fn a_database_of_the_first_schema_upgrades_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(MIGRATIONS[0]).unwrap();
+        old.execute_batch(
+            "INSERT INTO topics (name, created_at, updated_at) VALUES ('work', 5, 5);
+             INSERT INTO memories (name, topic_id, kind, description, body, created_at, updated_at)
+             VALUES ('old-note', 1, 'reference', 'Kept', 'Body words', 5, 6);
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+        drop(old);
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), 2);
+        let name = MemoryName::new("old-note").unwrap();
+        assert_eq!(
+            store.find(&name).unwrap().unwrap().body.as_str(),
+            "Body words"
+        );
+        let (count, last): (i64, Option<i64>) = store
+            .connection
+            .query_row(
+                "SELECT read_count, last_read_at FROM memories WHERE name = 'old-note'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((count, last), (0, None));
+        let hits: i64 = store
+            .connection
+            .query_row(
+                "SELECT count(*) FROM memory_search WHERE memory_search MATCH 'words'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(hits, 1);
+    }
 }

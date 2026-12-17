@@ -57,13 +57,4 @@ impl SecretVault for KeyringVault {
             Err(error) => Err(failure(error)),
         }
     }
-
-    fn check(&self) -> Result<(), AppError> {
-        match Entry::store_status() {
-            Ok(()) => Ok(()),
-            Err(error) => Err(AppError::SecretStore {
-                detail: error.to_string(),
-            }),
-        }
-    }
 }

@@ -1,10 +1,10 @@
 //! Rules that decide when to remind the assistant to save what it learned.
 
 use crate::error::{DomainError, Field, Reason, parse_in_range};
+use crate::shell::{is_memory_save, is_read_only};
 
 const SESSION_ID_MAX: usize = 128;
-const PROGRAM_NAMES: [&str; 2] = ["rustymem", "rustymem.exe"];
-const SEGMENT_BREAKS: [char; 7] = ['\n', ';', '&', '|', '(', ')', '`'];
+const WORK_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 
 /// Whether autosave reminders are given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +33,7 @@ impl AutosaveMode {
     }
 }
 
-/// Tool calls without saving before a reminder, from 5 to 1000.
+/// Work calls without saving before a reminder, from 5 to 1000.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReminderThreshold(u32);
 
@@ -43,7 +43,7 @@ impl ReminderThreshold {
         parse_in_range(raw, Field::SettingValue, 5, 1000).map(Self)
     }
 
-    /// The number of tool calls.
+    /// The number of work calls.
     #[must_use]
     pub const fn get(self) -> u32 {
         self.0
@@ -76,12 +76,12 @@ pub struct AutosavePolicy {
 }
 
 impl Default for AutosavePolicy {
-    // On, after 25 tool calls without saving, at most twice per session.
+    // On, after 15 work calls without saving, at most three times per session.
     fn default() -> Self {
         Self {
             mode: AutosaveMode::On,
-            threshold: ReminderThreshold(25),
-            limit: ReminderLimit(2),
+            threshold: ReminderThreshold(15),
+            limit: ReminderLimit(3),
         }
     }
 }
@@ -120,7 +120,22 @@ impl SessionId {
     }
 }
 
-/// Tool calls of a stretch of transcript, as the autosave policy counts them.
+/// One tool call read from the transcript.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolCall<'a> {
+    pub name: &'a str,
+    pub command: Option<&'a str>,
+}
+
+impl ToolCall<'_> {
+    /// Work is an edit tool or a shell command that is not read-only; looking is not work.
+    fn is_work(&self) -> bool {
+        WORK_TOOLS.contains(&self.name)
+            || (self.name == "Bash" && self.command.is_some_and(|command| !is_read_only(command)))
+    }
+}
+
+/// Work calls of a stretch of transcript, as the autosave policy counts them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Activity {
     calls: u32,
@@ -128,80 +143,33 @@ pub struct Activity {
 }
 
 impl Activity {
-    /// Adds one tool call; `command` is its shell command, when it has one.
+    /// Adds one tool call; only work calls and saves change the count.
     #[must_use]
-    pub fn with_call(self, command: Option<&str>) -> Self {
-        let calls_after_save = if command.is_some_and(is_memory_save) {
+    pub fn with_call(self, call: ToolCall<'_>) -> Self {
+        let work = u32::from(call.is_work());
+        let calls_after_save = if call.command.is_some_and(is_memory_save) {
             Some(0)
         } else {
-            self.calls_after_save.map(|after| after.saturating_add(1))
+            self.calls_after_save
+                .map(|after| after.saturating_add(work))
         };
         Self {
-            calls: self.calls.saturating_add(1),
+            calls: self.calls.saturating_add(work),
             calls_after_save,
         }
     }
 
-    /// Every tool call of the stretch.
+    /// Every work call of the stretch.
     #[must_use]
     pub const fn calls(self) -> u32 {
         self.calls
     }
 
-    /// Tool calls after the last memory save of the stretch; `None` when nothing was saved.
+    /// Work calls after the last memory save of the stretch; `None` when nothing was saved.
     #[must_use]
     pub const fn calls_after_save(self) -> Option<u32> {
         self.calls_after_save
     }
-}
-
-/// Whether a shell command runs `rustymem` with a subcommand that saves knowledge.
-fn is_memory_save(command: &str) -> bool {
-    command.split(SEGMENT_BREAKS).any(segment_saves)
-}
-
-/// Whether one simple command is `rustymem` saving: `add`, `append`, `edit`, `cred add`, or
-/// `import` without `--dry-run`; reads, removals and settings do not count.
-fn segment_saves(segment: &str) -> bool {
-    let words: Vec<&str> = segment
-        .split_whitespace()
-        .map(|word| word.trim_matches(['"', '\'']))
-        .filter(|word| !word.is_empty())
-        .skip_while(|word| is_assignment(word))
-        .collect();
-    let Some((program, arguments)) = words.split_first() else {
-        return false;
-    };
-    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    if !PROGRAM_NAMES.contains(&name) {
-        return false;
-    }
-    let rest = skip_global_options(arguments);
-    match rest.split_first() {
-        Some((&("add" | "append" | "edit"), _)) => true,
-        Some((&"import", options)) => !options.contains(&"--dry-run"),
-        Some((&"cred", options)) => options.first() == Some(&"add"),
-        _ => false,
-    }
-}
-
-/// Drops `--json` and `--db FILE` from the front of the arguments.
-fn skip_global_options<'a, 'b>(mut arguments: &'b [&'a str]) -> &'b [&'a str] {
-    loop {
-        arguments = match arguments {
-            [first, rest @ ..] if *first == "--json" || first.starts_with("--db=") => rest,
-            [first, _, rest @ ..] if *first == "--db" => rest,
-            _ => return arguments,
-        };
-    }
-}
-
-/// Whether a word is an environment assignment such as `NAME=value`.
-fn is_assignment(word: &str) -> bool {
-    word.split_once('=').is_some_and(|(name, _)| {
-        name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    })
 }
 
 /// Activity of one session since its last save or reminder.
@@ -235,14 +203,15 @@ impl SessionProgress {
     }
 }
 
-/// Whether the assistant is already continuing because of a stop hook.
+/// The point of the session where the policy is asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StopState {
-    Fresh,
-    Continuing,
+pub enum Moment {
+    TurnEnded,
+    PromptSubmitted,
+    Compacted,
 }
 
-/// What the stop hook does.
+/// What the hook does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutosaveDecision {
     Remind,
@@ -250,14 +219,18 @@ pub enum AutosaveDecision {
 }
 
 impl AutosavePolicy {
-    /// Decides whether this stop deserves a reminder.
+    /// Decides whether this moment deserves a reminder; the end of a turn never does.
     #[must_use]
-    pub const fn decide(&self, progress: SessionProgress, stop: StopState) -> AutosaveDecision {
-        let enabled = matches!(self.mode, AutosaveMode::On);
-        let fresh = matches!(stop, StopState::Fresh);
-        let below_limit = progress.reminders < self.limit.0;
-        let busy = progress.calls_since_save >= self.threshold.0;
-        if enabled && fresh && below_limit && busy {
+    pub const fn decide(&self, progress: SessionProgress, moment: Moment) -> AutosaveDecision {
+        if matches!(self.mode, AutosaveMode::Off) || progress.reminders >= self.limit.0 {
+            return AutosaveDecision::Continue;
+        }
+        let due = match moment {
+            Moment::TurnEnded => false,
+            Moment::PromptSubmitted => progress.calls_since_save >= self.threshold.0,
+            Moment::Compacted => progress.calls_since_save > 0,
+        };
+        if due {
             AutosaveDecision::Remind
         } else {
             AutosaveDecision::Continue
@@ -276,81 +249,88 @@ mod tests {
         }
     }
 
+    fn bash(command: &str) -> ToolCall<'_> {
+        ToolCall {
+            name: "Bash",
+            command: Some(command),
+        }
+    }
+
     fn activity(commands: &[&str]) -> Activity {
         commands.iter().fold(Activity::default(), |sum, command| {
-            sum.with_call(Some(command))
+            sum.with_call(bash(command))
         })
     }
 
     #[test]
-    fn reminds_only_when_busy_fresh_enabled_and_below_limit() {
+    fn only_work_calls_are_counted() {
+        let edit = ToolCall {
+            name: "Edit",
+            command: None,
+        };
+        let read = ToolCall {
+            name: "Read",
+            command: None,
+        };
+        let grep = ToolCall {
+            name: "mcp__x__grep",
+            command: Some("rm -rf x"),
+        };
+        let unnamed = ToolCall {
+            name: "",
+            command: Some("cargo build"),
+        };
+        let sum = [
+            edit,
+            read,
+            grep,
+            unnamed,
+            bash("ls -la"),
+            bash("cargo build"),
+        ]
+        .into_iter()
+        .fold(Activity::default(), Activity::with_call);
+        assert_eq!(sum.calls(), 2);
+    }
+
+    #[test]
+    fn decides_by_moment() {
         let policy = AutosavePolicy::default();
+        let remind = AutosaveDecision::Remind;
+        let skip = AutosaveDecision::Continue;
+        assert_eq!(policy.decide(progress(99, 0), Moment::TurnEnded), skip);
         assert_eq!(
-            policy.decide(progress(25, 0), StopState::Fresh),
-            AutosaveDecision::Remind
+            policy.decide(progress(15, 0), Moment::PromptSubmitted),
+            remind
         );
         assert_eq!(
-            policy.decide(progress(24, 0), StopState::Fresh),
-            AutosaveDecision::Continue
+            policy.decide(progress(14, 0), Moment::PromptSubmitted),
+            skip
         );
+        assert_eq!(policy.decide(progress(1, 0), Moment::Compacted), remind);
+        assert_eq!(policy.decide(progress(0, 0), Moment::Compacted), skip);
         assert_eq!(
-            policy.decide(progress(99, 2), StopState::Fresh),
-            AutosaveDecision::Continue
-        );
-        assert_eq!(
-            policy.decide(progress(99, 0), StopState::Continuing),
-            AutosaveDecision::Continue
+            policy.decide(progress(99, 3), Moment::PromptSubmitted),
+            skip
         );
         let off = AutosavePolicy {
             mode: AutosaveMode::Off,
             ..policy
         };
-        assert_eq!(
-            off.decide(progress(99, 0), StopState::Fresh),
-            AutosaveDecision::Continue
-        );
+        assert_eq!(off.decide(progress(99, 0), Moment::Compacted), skip);
     }
 
     #[test]
     fn only_calls_after_the_last_save_count() {
-        let busy = activity(&["ls", "ls", "ls"]);
+        let busy = activity(&["cargo build"; 3]);
         assert_eq!(progress(10, 0).record(busy), progress(13, 0));
-        let early_save = activity(&["rustymem add x -t y -d z", "ls", "ls"]);
+        let early_save = activity(&["rustymem add x -t y -d z", "make", "make"]);
         assert_eq!(progress(10, 0).record(early_save), progress(2, 0));
-        let late_save = activity(&["ls", "rustymem append x more"]);
+        let late_save = activity(&["make", "rustymem append x more"]);
         assert_eq!(progress(10, 1).record(late_save), progress(0, 1));
         assert_eq!(progress(30, 1).reminded(), progress(0, 2));
-    }
-
-    #[test]
-    fn writes_count_as_saves() {
-        for command in [
-            "rustymem add x -t y -d z",
-            "cd /tmp && ~/.local/bin/rustymem append x 'more'",
-            "printf '%s' \"$S\" | rustymem cred add box --secret-stdin",
-            "RUSTYMEM_DB=/tmp/x.db rustymem --json edit x -d y",
-            "rustymem --db /tmp/x.db import ./memory",
-            "\"${CLAUDE_PLUGIN_ROOT}/bin/rustymem\" add x -t y -d z",
-            "rustymem add x -t t -d d -b - <<'EOF'\nbody\nEOF",
-        ] {
-            assert!(is_memory_save(command), "{command}");
-        }
-    }
-
-    #[test]
-    fn reads_and_other_programs_do_not_count() {
-        for command in [
-            "rustymem find ssh",
-            "echo rustymem add x",
-            "sshpass -p \"$(rustymem cred show wsus --reveal)\" ssh root@10.0.0.1",
-            "SSHPASS=\"$(rustymem cred show wsus --reveal)\" sshpass -e ssh root@h",
-            "rustymem cred list",
-            "rustymem import ./memory --dry-run",
-            "rustymem rm old-note",
-            "rustymem",
-        ] {
-            assert!(!is_memory_save(command), "{command}");
-        }
+        let looking = activity(&["rustymem add x -t y -d z", "ls", "git status"]);
+        assert_eq!(progress(10, 0).record(looking), progress(0, 0));
     }
 
     #[test]

@@ -63,6 +63,13 @@ impl IndexBudget {
     pub const fn get(self) -> u32 {
         self.0
     }
+
+    /// Whether an index of `used` characters takes 90 % or more of the budget.
+    #[must_use]
+    pub fn is_nearly_full(self, used: usize) -> bool {
+        let budget = usize::try_from(self.0).unwrap_or(usize::MAX);
+        used.saturating_mul(100) >= budget.saturating_mul(90)
+    }
 }
 
 /// Every setting with its current value.
@@ -118,6 +125,14 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_index_is_nearly_full_from_ninety_percent() {
+        let budget = IndexBudget::parse("1000").unwrap();
+        assert!(!budget.is_nearly_full(899));
+        assert!(budget.is_nearly_full(900));
+        assert!(budget.is_nearly_full(1500));
+    }
 
     #[test]
     fn settings_change_by_name_and_round_trip() {

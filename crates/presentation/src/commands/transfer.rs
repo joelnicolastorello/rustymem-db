@@ -3,10 +3,10 @@
 use std::path::{Path, PathBuf};
 
 use rustymem_application::{
-    AppError, BackupDatabase, CredentialQueries, ExportMemories, ImportInput, ImportMemories,
-    MemoryQueries, SettingsQuery, TopicQueries,
+    AppError, BackupDatabase, ExportMemories, ImportInput, ImportMemories, IndexQueries,
+    ProbeKeychain, SettingsQuery, TopicQueries,
 };
-use rustymem_domain::{BackupDir, DailyBackupName, Settings};
+use rustymem_domain::{BackupDir, DailyBackupName, Settings, backups_are_stale};
 
 use super::{Environment, Services};
 use crate::cli::ImportArgs;
@@ -70,33 +70,55 @@ pub(super) fn doctor(
         TopicQueries::new(services.topics, services.memories, services.credentials).list()?;
     let memories: u32 = topics.iter().map(|topic| topic.memories).sum();
     let credentials: u32 = topics.iter().map(|topic| topic.credentials).sum();
-    let keychain =
-        match CredentialQueries::new(services.credentials, services.secrets).keychain_status() {
-            Ok(()) => messages::KEYCHAIN_OK.to_owned(),
-            Err(error) => messages::error(&error),
-        };
+    let keychain = keychain_report(services, environment)?;
     let settings = SettingsQuery::new(services.settings).load()?;
-    let index = MemoryQueries::new(services.memories, services.topics, services.settings)
-        .session_index()?;
+    let index = IndexQueries::new(
+        services.memories,
+        services.topics,
+        services.credentials,
+        services.settings,
+    )
+    .session_index(None)?;
     let used = render::index(&index).chars().count();
     let budget = usize::try_from(index.budget.get()).unwrap_or(usize::MAX);
     let mut text = messages::doctor(environment, memories, credentials, topics.len(), &keychain);
     text.push_str(&messages::index_usage(used, budget));
-    text.push_str(&backups_line(services, &settings));
+    let (backups, backup_warning) = backups_report(services, &settings);
+    text.push_str(&backups);
     text.push_str(&render::settings(&settings));
+    if index.budget.is_nearly_full(used) {
+        text.push_str(&messages::index_near_budget());
+    }
+    text.push_str(&backup_warning);
     Ok(text)
 }
 
-/// How many daily backups there are and which is the latest; a read error is shown, not raised.
-fn backups_line(services: &Services<'_>, settings: &Settings) -> String {
+/// The keychain line from a real round trip, the sandbox hint when it failed inside the Codex
+/// sandbox, and the signature line of the running binary.
+fn keychain_report(services: &Services<'_>, environment: &Environment) -> Result<String, AppError> {
+    let probe = ProbeKeychain::new(services.secrets, services.clock).execute()?;
+    let mut text = messages::keychain(&probe, environment.codex_sandbox);
+    text.push_str(&messages::signature(&services.signatures.inspect()));
+    Ok(text)
+}
+
+/// The backups line (how many daily backups there are and which is the latest; a read error is
+/// shown, not raised) and, when backups are on and the newest is old or missing, a warning.
+fn backups_report(services: &Services<'_>, settings: &Settings) -> (String, String) {
     let BackupDir::Folder(folder) = &settings.backup.dir else {
-        return messages::BACKUPS_OFF.to_owned();
+        return (messages::BACKUPS_OFF.to_owned(), String::new());
     };
     match services.backups.daily_backups(&PathBuf::from(folder)) {
         Ok(names) => {
             let latest = names.iter().max().map(DailyBackupName::as_str);
-            messages::backups(folder, names.len(), latest)
+            let line = messages::backups(folder, names.len(), latest);
+            let warning = if backups_are_stale(&names, services.clock.now()) {
+                messages::backup_stale(latest)
+            } else {
+                String::new()
+            };
+            (line, warning)
         }
-        Err(error) => format!("{}\n", messages::error(&error)),
+        Err(error) => (format!("{}\n", messages::error(&error)), String::new()),
     }
 }

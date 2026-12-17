@@ -33,10 +33,8 @@ runners, so that 0.2.0 asset was built on the maintainer's Mac and uploaded by h
 
 ## Pending (to polish before announcing it more widely)
 
-- Export and migrate for a reinstall or an update: one command that packs the database and the
-  secrets and restores them on the new install (or new machine), so nobody handles the SQLite
-  file or the keychain by hand. It should also cover the macOS re-key after a new binary
-  (today `scripts/rekey-keychain-macos.sh`, decision 0009).
-- Autosave reminder timing: the `Stop` hook asks to save after 25 tool calls, which lands at
-  random moments (for example in the middle of a wait). Look for a better trigger, such as the
-  end of a task, a pause before compaction, or a quieter nudge in the index.
+- Windows and Linux keychains and `install.ps1` are still untested (no machine here).
+- Codex sandbox: the keychain stays out of reach there (the message now says so); a broker
+  outside the sandbox would be needed for secrets.
+- Never run a development build against the real database: use `--db` or `RUSTYMEM_DB` with a
+  throwaway file (on 2026-12-17 a `cargo run -- index` moved the real database to schema 2).

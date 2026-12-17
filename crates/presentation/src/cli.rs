@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
+use rustymem_domain::DEFAULT_SECRET_VARIABLE;
 
 use crate::messages;
 
@@ -26,7 +27,11 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Print the compact index that the session start hook loads.
-    Index,
+    Index {
+        /// Print the index as a session started in this folder would see it.
+        #[arg(long, value_name = "PATH")]
+        here: Option<PathBuf>,
+    },
     /// Search memories and credentials; every word must match, else any word.
     Find {
         #[arg(required = true)]
@@ -42,14 +47,20 @@ pub enum Command {
         #[arg(required = true)]
         names: Vec<String>,
     },
-    /// List active memories, optionally of one topic, pinned or archived.
+    /// List active memories, optionally of one topic, pinned, archived or unused.
     List {
-        #[arg(short, long)]
+        #[arg(short, long, conflicts_with = "unused")]
         topic: Option<String>,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "unused")]
         pinned: bool,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "unused")]
         archived: bool,
+        /// Only active, unpinned memories nobody read or updated for a while, oldest first.
+        #[arg(long)]
+        unused: bool,
+        /// With --unused: days without a read, 1 to 3650 (default 60).
+        #[arg(long, requires = "unused")]
+        days: Option<u32>,
     },
     /// Add a memory; `--body -` reads the body from standard input.
     Add(AddArgs),
@@ -87,6 +98,13 @@ pub enum Command {
     Export { dir: PathBuf },
     /// Write a consistent copy of the database to a new file.
     Backup { file: PathBuf },
+    /// Move the whole installation (database and keychain secrets) to a new machine or a reinstall
+    /// in one file. The file holds the secrets encrypted with a passphrase: a lost passphrase
+    /// means a lost file.
+    Migrate {
+        #[command(subcommand)]
+        action: MigrateAction,
+    },
     /// Check the database, the keychain and the settings.
     Doctor,
     /// Entry points for Claude Code hooks; they read the hook JSON from standard input.
@@ -94,6 +112,42 @@ pub enum Command {
         #[command(subcommand)]
         event: HookEvent,
     },
+}
+
+/// What `migrate` does.
+#[derive(Debug, Subcommand)]
+pub enum MigrateAction {
+    /// Write the database and every keychain secret into a new file sealed with a passphrase
+    /// (Argon2id and XChaCha20-Poly1305). Lose the passphrase and the file cannot be opened.
+    Export(MigrateExportArgs),
+    /// Restore a bundle into an empty database. With --replace the current database is copied
+    /// next to itself first (memory-before-import-<unix seconds>.db) and then replaced.
+    Import(MigrateImportArgs),
+}
+
+/// Arguments of `migrate export`.
+#[derive(Debug, Args)]
+pub struct MigrateExportArgs {
+    /// New file; an existing one is never overwritten.
+    pub file: PathBuf,
+    /// Read the passphrase from standard input (one trailing line break is dropped) instead of
+    /// asking twice on the terminal.
+    #[arg(long)]
+    pub passphrase_stdin: bool,
+}
+
+/// Arguments of `migrate import`.
+#[derive(Debug, Args)]
+pub struct MigrateImportArgs {
+    /// Bundle written by `migrate export`.
+    pub file: PathBuf,
+    /// Read the passphrase from standard input (one trailing line break is dropped) instead of
+    /// asking on the terminal.
+    #[arg(long)]
+    pub passphrase_stdin: bool,
+    /// Replace a database that already holds memories or credentials, keeping a copy of it first.
+    #[arg(long)]
+    pub replace: bool,
 }
 
 /// Fields of a new memory.
@@ -165,6 +219,23 @@ pub enum CredAction {
     },
     /// Delete a credential and its secret.
     Rm { name: String },
+    /// Run a program with the secret in an environment variable.
+    ///
+    /// The secret goes from the keychain straight into the program's environment, so it never
+    /// passes through a shell `$(...)`, the command line or the terminal. The program starts
+    /// directly (no shell) with its arguments and the rest of the environment, and its exit code
+    /// becomes this command's (128 plus the signal when a signal ended it). Other processes of
+    /// the same user can read a running program's environment.
+    #[command(after_help = "Example: rustymem cred exec box --env PGPASSWORD -- psql -h host db")]
+    Exec {
+        name: String,
+        /// Variable that receives the secret.
+        #[arg(long, value_name = "VAR", default_value = DEFAULT_SECRET_VARIABLE)]
+        env: String,
+        /// The program and its arguments, after `--`.
+        #[arg(last = true, required = true, value_name = "PROGRAM [ARGS]...")]
+        command: Vec<OsString>,
+    },
 }
 
 /// Credential fields.
@@ -222,8 +293,10 @@ pub struct ImportArgs {
 pub enum HookEvent {
     /// Print the memory index into the new session.
     SessionStart,
-    /// Remind to save memories after a busy stretch without saving.
+    /// Count the work of the turn that ended; it never reminds.
     Stop,
+    /// Nudge Claude to save memories after a stretch of work without saving.
+    UserPromptSubmit,
 }
 
 /// Parses the arguments; help, version and usage errors come back as an exit code to return.

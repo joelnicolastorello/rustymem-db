@@ -7,6 +7,8 @@ BASE_URL="https://github.com/${REPO}/releases/latest/download"
 INSTALL_DIR="${RUSTYMEM_INSTALL_DIR:-$HOME/.local/bin}"
 BIN="rustymem"
 TMP_DIR=""
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/rustymem-db"
+PREVIOUS="${STATE_DIR}/previous-rustymem"
 
 # Prints one plain line to standard output.
 say() {
@@ -67,6 +69,35 @@ sha256_of() {
   fi
 }
 
+# On macOS, keeps a copy of the binary about to be replaced, which owns the keychain secrets.
+keep_previous() {
+  [ "$(uname -s)" = Darwin ] && [ -x "$1" ] || return 0
+  for unfinished in "$STATE_DIR"/rekey-*.done; do
+    [ -e "$unfinished" ] || continue
+    warn "Error: an earlier move of keychain secrets did not finish; not installing."
+    warn "Finish it first: sh rekey-keychain-macos.sh ${PREVIOUS} $1"
+    return 1
+  done
+  mkdir -p "$STATE_DIR" && chmod 700 "$STATE_DIR" && cp -p "$1" "$PREVIOUS"
+}
+
+# On macOS, moves the keychain secrets from the replaced binary to the new one, so the new one
+# reads them without a password prompt per secret.
+move_secrets() {
+  [ "$(uname -s)" = Darwin ] && [ -x "$PREVIOUS" ] || return 0
+  script="${TMP_DIR}/extract/rekey-keychain-macos.sh"
+  if [ ! -f "$script" ]; then
+    warn "This release has no rekey script; if secrets ask for a password, see the README."
+    return 0
+  fi
+  cp "$script" "${STATE_DIR}/rekey-keychain-macos.sh"
+  say "Moving keychain secrets to the new binary."
+  if ! sh "$script" "$PREVIOUS" "$INSTALLED_PATH"; then
+    warn "Warning: not every secret was moved. Run again:"
+    warn "sh ${STATE_DIR}/rekey-keychain-macos.sh ${PREVIOUS} ${INSTALLED_PATH}"
+  fi
+}
+
 # Installs the release binary; returns 1 when no release is available and 2 when it is broken or tampered.
 install_release() {
   target=$(detect_target) || {
@@ -109,7 +140,10 @@ install_release() {
     return 2
   fi
   mkdir -p "$INSTALL_DIR"
-  install -m 755 "${TMP_DIR}/extract/${BIN}" "${INSTALL_DIR}/${BIN}" || {
+  keep_previous "${INSTALL_DIR}/${BIN}" || return 2
+  # Replaces the binary with one rename: macOS checks the file that stored each keychain secret.
+  install -m 755 "${TMP_DIR}/extract/${BIN}" "${INSTALL_DIR}/${BIN}.new" &&
+    mv -f "${INSTALL_DIR}/${BIN}.new" "${INSTALL_DIR}/${BIN}" || {
     warn "Error: could not write to ${INSTALL_DIR}."
     return 2
   }
@@ -159,6 +193,9 @@ main() {
   fi
 
   say "Installed rustymem at ${INSTALLED_PATH}."
+  if [ "$status" -eq 0 ]; then
+    move_secrets
+  fi
   check_path
   say "Next steps."
   say "Step 1: claude plugin marketplace add joelnicolastorello/rustymem-db"

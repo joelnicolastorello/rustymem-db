@@ -4,8 +4,8 @@ use std::process::ExitCode;
 
 use rustymem_application::AppError;
 use rustymem_infrastructure::{
-    BackupFiles, JsonlTranscripts, KeyringVault, MarkdownFiles, SqliteStore, SystemClock,
-    default_database_path,
+    BackupFiles, BundleFiles, ChildPrograms, CodesignInspector, JsonlTranscripts, KeyringVault,
+    MarkdownFiles, SqliteStore, SystemClock, default_database_path,
 };
 use rustymem_presentation::{Environment, NO_HOME, Services, fail_startup, parse, run};
 
@@ -44,14 +44,18 @@ fn main() -> ExitCode {
         source: &MarkdownFiles,
         sink: &MarkdownFiles,
         database: &store,
+        archive: &BundleFiles,
         backups: &BackupFiles,
         work: &store,
         clock: &SystemClock,
+        programs: &ChildPrograms,
+        signatures: &CodesignInspector,
     };
     let environment = Environment {
         database: path.display().to_string(),
         schema,
         version: env!("CARGO_PKG_VERSION"),
+        codex_sandbox: std::env::var_os("CODEX_SANDBOX").is_some(),
     };
     run(&cli, &services, &environment)
 }

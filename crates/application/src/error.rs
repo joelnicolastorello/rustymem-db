@@ -12,6 +12,17 @@ pub enum Entity {
     Secret,
     Folder,
     File,
+    Database,
+}
+
+/// Why a migration bundle could not be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BundleFailure {
+    NotABundle,
+    UnsupportedFormat,
+    /// A wrong passphrase and a damaged file look the same on purpose.
+    WrongPassphraseOrDamaged,
+    DatabaseImage,
 }
 
 /// Expected failures of the use cases; each variant is an error code.
@@ -29,4 +40,8 @@ pub enum AppError {
     Storage { detail: String },
     #[error("file failure: {detail}")]
     Files { detail: String },
+    #[error("cannot run {program}: {detail}")]
+    Program { program: String, detail: String },
+    #[error("migration bundle failure: {0:?}")]
+    Bundle(BundleFailure),
 }

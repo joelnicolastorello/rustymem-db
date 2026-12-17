@@ -127,6 +127,13 @@ pub fn expired_backups(mut names: Vec<DailyBackupName>, keep: BackupKeep) -> Vec
     names
 }
 
+/// Whether the newest backup is more than two days old, or there is none; the day counts in UTC.
+#[must_use]
+pub fn backups_are_stale(names: &[DailyBackupName], now: Timestamp) -> bool {
+    let limit = DailyBackupName::of_day(now.days_before(2));
+    names.iter().max().is_none_or(|newest| *newest < limit)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,5 +184,14 @@ mod tests {
             vec![name("memory-2026-12-14.db")]
         );
         assert_eq!(expired_backups(names, BackupKeep::parse("5").unwrap()), []);
+    }
+
+    #[test]
+    fn backups_are_stale_after_two_days_or_when_missing() {
+        let now = Timestamp::from_unix_seconds(1_797_379_200 + 3600);
+        let fresh = [name("memory-2026-12-14.db"), name("memory-2026-12-01.db")];
+        assert!(!backups_are_stale(&fresh, now));
+        assert!(backups_are_stale(&[name("memory-2026-12-13.db")], now));
+        assert!(backups_are_stale(&[], now));
     }
 }

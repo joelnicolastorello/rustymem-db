@@ -29,9 +29,15 @@ impl Sandbox {
     }
 
     fn run(&self, args: &[&str], stdin: Option<&str>) -> Output {
+        self.run_env(args, stdin, &[])
+    }
+
+    /// Like `run`, with extra environment variables on the child.
+    fn run_env(&self, args: &[&str], stdin: Option<&str>, vars: &[(&str, &str)]) -> Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_rustymem"))
             .args(args)
             .env("RUSTYMEM_DB", self.path("memory.db"))
+            .envs(vars.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -54,6 +60,14 @@ impl Sandbox {
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{args:?} failed: {error}");
         String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// Runs one SQL statement against the database of the sandbox.
+    fn sql(&self, statement: &str) {
+        rusqlite::Connection::open(self.path("memory.db"))
+            .unwrap()
+            .execute_batch(statement)
+            .unwrap();
     }
 
     fn code(&self, args: &[&str]) -> i32 {
@@ -211,6 +225,10 @@ fn pinned_memories_always_show_and_topics_fit_the_budget() {
     assert!(index.contains("Pinned memories alone take"), "{index}");
     let doctor = sandbox.ok(&["doctor"]);
     assert!(doctor.contains("of 600 characters"), "{doctor}");
+    // The keychain line is always there; whether the round trip works depends on the machine.
+    assert!(doctor.contains("keychain:"), "{doctor}");
+    assert_eq!(doctor.contains("signature: "), cfg!(target_os = "macos"));
+    assert!(!doctor.contains("probe-"), "{doctor}");
     let json: Value = serde_json::from_str(&sandbox.ok(&["--json", "index"])).unwrap();
     assert_eq!(json["pinned"].as_array().unwrap().len(), 41);
 }
@@ -264,46 +282,76 @@ fn import_and_export_round_trip() {
     assert_eq!(copy.ok(&["show", "rule"]), rule);
 }
 
-#[test]
-fn the_stop_hook_reminds_once_and_respects_saves() {
-    let sandbox = Sandbox::new();
-    let log = sandbox.path("session.jsonl");
-    let input = stop_input(&log);
-    transcript(&log, &["ls"; 30]);
-    let first = sandbox.ok_with(&["hook", "stop"], Some(&input));
-    let block: Value = serde_json::from_str(&first).unwrap();
-    assert_eq!(block["decision"], "block");
-    assert_eq!(sandbox.ok_with(&["hook", "stop"], Some(&input)), "");
-    let mut saved_last = vec!["ls"; 29];
-    saved_last.push("rustymem add x -t general -d y");
-    transcript(&log, &saved_last);
-    assert_eq!(sandbox.ok_with(&["hook", "stop"], Some(&input)), "");
-    sandbox.ok(&["config", "set", "autosave", "off"]);
-    transcript(&log, &["ls"; 60]);
-    assert_eq!(sandbox.ok_with(&["hook", "stop"], Some(&input)), "");
+/// The hook JSON of a session start after a compaction.
+fn compact_input(log: &Path) -> String {
+    serde_json::json!({"session_id": "s1", "transcript_path": log, "source": "compact"}).to_string()
 }
 
 #[test]
-fn only_calls_after_the_last_save_count_and_reads_are_not_saves() {
+fn the_stop_hook_only_counts_and_never_prints() {
     let sandbox = Sandbox::new();
     let log = sandbox.path("session.jsonl");
     let input = stop_input(&log);
-    let mut reads = vec!["sshpass -p \"$(rustymem cred show box --reveal)\" ssh root@10.0.0.1"];
-    reads.extend(["rustymem find ssh"; 24]);
-    transcript(&log, &reads);
+    transcript(&log, &["make"; 30]);
+    assert_eq!(sandbox.ok_with(&["hook", "stop"], Some(&input)), "");
+    let reminder = sandbox.ok_with(&["hook", "user-prompt-submit"], Some(&input));
     assert!(
-        sandbox
-            .ok_with(&["hook", "stop"], Some(&input))
-            .contains("block")
+        reminder.starts_with("rustymem: the last stretch"),
+        "{reminder}"
     );
+    assert!(reminder.ends_with('\n'));
+}
+
+#[test]
+fn the_prompt_hook_reminds_when_busy_and_respects_saves_and_limits() {
+    let sandbox = Sandbox::new();
+    let log = sandbox.path("session.jsonl");
+    let input = stop_input(&log);
+    let prompt = ["hook", "user-prompt-submit"];
+    transcript(&log, &["make"; 14]);
+    assert_eq!(sandbox.ok_with(&prompt, Some(&input)), "");
+    transcript(&log, &["make"]);
+    assert_ne!(sandbox.ok_with(&prompt, Some(&input)), "");
+    assert_eq!(sandbox.ok_with(&prompt, Some(&input)), "");
+    let mut saved_last = vec!["make"; 29];
+    saved_last.push("rustymem add x -t general -d y");
+    transcript(&log, &saved_last);
+    assert_eq!(sandbox.ok_with(&prompt, Some(&input)), "");
+    sandbox.ok(&["config", "set", "autosave", "off"]);
+    transcript(&log, &["make"; 60]);
+    assert_eq!(sandbox.ok_with(&prompt, Some(&input)), "");
+}
+
+#[test]
+fn only_work_after_the_last_save_counts_and_looking_is_not_work() {
+    let sandbox = Sandbox::new();
+    let log = sandbox.path("session.jsonl");
+    let input = stop_input(&log);
+    let prompt = ["hook", "user-prompt-submit"];
+    let mut looks = vec!["sshpass -p \"$(rustymem cred show box --reveal)\" ssh root@10.0.0.1"];
+    looks.extend(["rustymem find ssh"; 30]);
+    looks.extend(["ls -la"; 30]);
+    transcript(&log, &looks);
+    assert_eq!(sandbox.ok_with(&prompt, Some(&input)), "");
     let mut early_save = vec!["rustymem append x more"];
-    early_save.extend(["ls"; 25]);
+    early_save.extend(["make"; 15]);
     transcript(&log, &early_save);
-    assert!(
-        sandbox
-            .ok_with(&["hook", "stop"], Some(&input))
-            .contains("block")
-    );
+    assert_ne!(sandbox.ok_with(&prompt, Some(&input)), "");
+}
+
+#[test]
+fn session_start_after_a_compaction_adds_the_note_only_after_work() {
+    let sandbox = Sandbox::new();
+    let log = sandbox.path("session.jsonl");
+    let start = ["hook", "session-start"];
+    let plain = sandbox.ok_with(&start, Some(&compact_input(&log)));
+    assert!(!plain.contains("compacted"));
+    transcript(&log, &["make"]);
+    let after = sandbox.ok_with(&start, Some(&compact_input(&log)));
+    assert!(after.contains("the context was just compacted"), "{after}");
+    assert!(after.contains("rustymem memory"));
+    let fresh = sandbox.ok_with(&start, Some(&stop_input(&log)));
+    assert!(!fresh.contains("compacted"));
 }
 
 #[test]
@@ -353,6 +401,42 @@ fn credentials_keep_metadata_without_secrets() {
 }
 
 #[test]
+fn cred_exec_reports_a_missing_secret_and_checks_the_variable_name() {
+    let sandbox = Sandbox::new();
+    sandbox.ok(&["cred", "add", "rustymem-test-exec-none", "-t", "work"]);
+    let name = "rustymem-test-exec-none";
+    let missing = sandbox.code(&["cred", "exec", name, "--", "true"]);
+    if cfg!(target_os = "macos") {
+        assert_eq!(missing, 3);
+    } else {
+        assert_ne!(missing, 0);
+    }
+    assert_eq!(sandbox.code(&["cred", "exec", "nobody", "--", "true"]), 3);
+    assert_eq!(
+        sandbox.code(&["cred", "exec", name, "--env", "1BAD", "--", "true"]),
+        5
+    );
+    // No program after the separator is a usage error.
+    assert_eq!(sandbox.code(&["cred", "exec", name]), 2);
+}
+
+#[test]
+fn a_missing_secret_inside_the_codex_sandbox_says_the_keychain_may_be_out_of_reach() {
+    let sandbox = Sandbox::new();
+    sandbox.ok(&["cred", "add", "rustymem-test-nothing-stored", "-t", "work"]);
+    let args = ["cred", "show", "rustymem-test-nothing-stored", "--reveal"];
+    let plain = sandbox.run(&args, None);
+    let inside = sandbox.run_env(&args, None, &[("CODEX_SANDBOX", "seatbelt")]);
+    let text = |output: &Output| String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(!text(&plain).contains("sandbox"), "{}", text(&plain));
+    assert!(
+        text(&inside).contains("out of reach from this sandbox"),
+        "{}",
+        text(&inside)
+    );
+}
+
+#[test]
 fn backups_copy_the_database_and_keep_the_newest_daily_ones() {
     let sandbox = Sandbox::new();
     sandbox.ok(&["add", "note", "-t", "general", "-d", "Kept in the copy"]);
@@ -391,4 +475,284 @@ fn backups_copy_the_database_and_keep_the_newest_daily_ones() {
             .contains("Kept")
     );
     assert!(sandbox.ok(&["doctor"]).contains("daily backups: 2 in"));
+}
+
+#[test]
+fn the_index_lists_the_names_kept_for_the_folder() {
+    let sandbox = Sandbox::new();
+    sandbox.ok(&["add", "rule", "-t", "rules", "-d", "A pinned rule", "--pin"]);
+    sandbox.ok(&[
+        "add",
+        "deploy-notes",
+        "-t",
+        "blindtext",
+        "-d",
+        "How to deploy",
+    ]);
+    sandbox.ok(&["add", "glossary", "-t", "blindtext", "-d", "Terms"]);
+    sandbox.ok(&[
+        "cred",
+        "add",
+        "build-box",
+        "-t",
+        "blindtext",
+        "--host",
+        "10.0.0.9",
+    ]);
+    let folder = "/Users/x/Documents/proyectos/blindtext-deepseek";
+    let index = sandbox.ok(&["index", "--here", folder]);
+    let here = index
+        .lines()
+        .find(|line| line.starts_with("Here (blindtext): "))
+        .unwrap_or_else(|| panic!("{index}"));
+    for name in ["deploy-notes", "glossary", "cred build-box"] {
+        assert!(here.contains(name), "{here}");
+    }
+    assert!(!here.contains("How to deploy"), "{here}");
+    assert!(index.find("- rule:").unwrap() < index.find("Here (").unwrap());
+    assert!(index.find("Here (").unwrap() < index.find("Topics:").unwrap());
+    assert!(!sandbox.ok(&["index"]).contains("Here ("));
+    assert!(
+        !sandbox
+            .ok(&["index", "--here", "/tmp/other"])
+            .contains("Here (")
+    );
+    let json: Value =
+        serde_json::from_str(&sandbox.ok(&["--json", "index", "--here", folder])).unwrap();
+    assert_eq!(json["here"]["topic"], "blindtext");
+    assert_eq!(json["here"]["credentials"][0], "build-box");
+    let hook = serde_json::json!({"cwd": folder}).to_string();
+    let started = sandbox.ok_with(&["hook", "session-start"], Some(&hook));
+    assert!(started.contains("Here (blindtext): "), "{started}");
+}
+
+#[test]
+fn show_counts_reads_and_list_unused_finds_the_forgotten() {
+    let sandbox = Sandbox::new();
+    for name in ["stale", "stalest", "fresh"] {
+        sandbox.ok(&["add", name, "-t", "work", "-d", "A note"]);
+    }
+    sandbox.ok(&["add", "rule", "-t", "work", "-d", "A pinned rule", "--pin"]);
+    sandbox.sql(
+        "UPDATE memories SET updated_at = strftime('%s', 'now') - 90 * 86400 WHERE name = 'stale';
+         UPDATE memories SET updated_at = strftime('%s', 'now') - 200 * 86400 WHERE name = 'stalest';
+         UPDATE memories SET updated_at = strftime('%s', 'now') - 200 * 86400 WHERE name = 'rule';
+         UPDATE memories SET updated_at = strftime('%s', 'now') - 10 * 86400 WHERE name = 'fresh';",
+    );
+    let unused = sandbox.ok(&["list", "--unused"]);
+    assert_eq!(
+        unused, "- stalest [work]: A note\n- stale [work]: A note\n",
+        "{unused}"
+    );
+    let week = sandbox.ok(&["list", "--unused", "--days", "7"]);
+    assert!(week.contains("fresh"), "{week}");
+    sandbox.ok(&["find", "note"]);
+    sandbox.ok(&["list"]);
+    assert!(sandbox.ok(&["list", "--unused"]).contains("stale ["));
+    sandbox.ok(&["show", "stale"]);
+    assert_eq!(
+        sandbox.ok(&["list", "--unused"]),
+        "- stalest [work]: A note\n"
+    );
+    let json: Value = serde_json::from_str(&sandbox.ok(&["--json", "list", "--unused"])).unwrap();
+    assert_eq!(json[0]["name"], "stalest");
+    assert_eq!(sandbox.code(&["list", "--unused", "--days", "0"]), 5);
+    assert_eq!(sandbox.code(&["list", "--unused", "--days", "3651"]), 5);
+    assert_eq!(sandbox.code(&["list", "--days", "5"]), 2);
+    assert_eq!(
+        read_counts(&sandbox),
+        [
+            ("fresh".to_owned(), 0, false),
+            ("rule".to_owned(), 0, false),
+            ("stale".to_owned(), 1, true),
+            ("stalest".to_owned(), 0, false)
+        ]
+    );
+}
+
+/// Name, read count and whether it was ever read, for every memory.
+fn read_counts(sandbox: &Sandbox) -> Vec<(String, i64, bool)> {
+    let connection = rusqlite::Connection::open(sandbox.path("memory.db")).unwrap();
+    let mut statement = connection
+        .prepare("SELECT name, read_count, last_read_at IS NOT NULL FROM memories ORDER BY name")
+        .unwrap();
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn doctor_warns_about_a_full_index_and_an_old_or_missing_backup() {
+    let sandbox = Sandbox::new();
+    let quiet = sandbox.ok(&["doctor"]);
+    assert!(!quiet.contains("warning"), "{quiet}");
+    sandbox.ok(&["config", "set", "index-budget", "500"]);
+    for number in 0..6 {
+        let name = format!("rule-{number}");
+        sandbox.ok(&[
+            "add",
+            &name,
+            "-t",
+            "rules",
+            "-d",
+            "A pinned rule that takes room",
+            "--pin",
+        ]);
+    }
+    let full = sandbox.ok(&["doctor"]);
+    assert!(full.contains("warning: the index uses 90 %"), "{full}");
+    assert!(full.contains("index-budget"), "{full}");
+    let daily = sandbox.path("daily");
+    fs::create_dir(&daily).unwrap();
+    sandbox.ok(&["config", "set", "backup-dir", daily.to_str().unwrap()]);
+    let none = sandbox.ok(&["doctor"]);
+    assert!(
+        none.contains("warning: daily backups are on but none"),
+        "{none}"
+    );
+    fs::write(daily.join("memory-2000-01-01.db"), "x").unwrap();
+    let old = sandbox.ok(&["doctor"]);
+    assert!(
+        old.contains("warning: the newest daily backup is memory-2000-01-01.db"),
+        "{old}"
+    );
+    sandbox.ok_with(&["hook", "session-start"], Some("{}"));
+    let fresh = sandbox.ok(&["doctor"]);
+    assert!(!fresh.contains("daily backup is"), "{fresh}");
+    assert!(!fresh.contains("none"), "{fresh}");
+}
+
+const BUNDLE_PASSPHRASE: &str = "correct horse battery staple\n";
+
+/// Fills a sandbox with a memory and a credential that has no secret, so no keychain is used.
+fn filled_sandbox() -> Sandbox {
+    let sandbox = Sandbox::new();
+    sandbox.ok(&[
+        "add",
+        "kept-note",
+        "-t",
+        "work",
+        "-d",
+        "Kept",
+        "-b",
+        "Findable words",
+    ]);
+    sandbox.ok(&["cred", "add", "rustymem-test-migrate-box", "-t", "work"]);
+    sandbox
+}
+
+#[test]
+fn a_migration_bundle_moves_the_database_to_a_fresh_install() {
+    let source = filled_sandbox();
+    let bundle = source.path("move.bundle");
+    let file = bundle.to_str().unwrap();
+    let args = ["migrate", "export", file, "--passphrase-stdin"];
+    let text = source.ok_with(&args, Some(BUNDLE_PASSPHRASE));
+    assert!(text.contains("0 secrets"), "{text}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&bundle).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let fresh = Sandbox::new();
+    let import = ["migrate", "import", file, "--passphrase-stdin"];
+    let text = fresh.ok_with(&import, Some(BUNDLE_PASSPHRASE));
+    assert!(text.contains("0 secrets"), "{text}");
+    assert!(fresh.ok(&["show", "kept-note"]).contains("Findable words"));
+    assert!(
+        fresh
+            .ok(&["cred", "show", "rustymem-test-migrate-box"])
+            .contains("work")
+    );
+}
+
+#[test]
+fn a_wrong_passphrase_a_foreign_file_and_a_short_passphrase_exit_with_5() {
+    let source = filled_sandbox();
+    let bundle = source.path("move.bundle");
+    let file = bundle.to_str().unwrap();
+    source.ok_with(
+        &["migrate", "export", file, "--passphrase-stdin"],
+        Some(BUNDLE_PASSPHRASE),
+    );
+    let fresh = Sandbox::new();
+    let import = ["migrate", "import", file, "--passphrase-stdin"];
+    let wrong = fresh.run(&import, Some("another long passphrase\n"));
+    assert_eq!(wrong.status.code(), Some(5));
+    let text = String::from_utf8_lossy(&wrong.stderr).into_owned();
+    assert!(
+        text.contains("wrong passphrase, or the bundle file is damaged"),
+        "{text}"
+    );
+    assert_eq!(fresh.code(&["list"]), 0);
+    let foreign = fresh.path("notes.txt");
+    fs::write(&foreign, vec![b'x'; 300]).unwrap();
+    let notes = foreign.to_str().unwrap();
+    let args = ["migrate", "import", notes, "--passphrase-stdin"];
+    assert_eq!(
+        fresh.run(&args, Some(BUNDLE_PASSPHRASE)).status.code(),
+        Some(5)
+    );
+    let short = ["migrate", "import", file, "--passphrase-stdin"];
+    assert_eq!(fresh.run(&short, Some("short\n")).status.code(), Some(5));
+}
+
+#[test]
+fn an_existing_bundle_file_is_never_overwritten() {
+    let source = filled_sandbox();
+    let bundle = source.path("move.bundle");
+    let file = bundle.to_str().unwrap();
+    let args = ["migrate", "export", file, "--passphrase-stdin"];
+    source.ok_with(&args, Some(BUNDLE_PASSPHRASE));
+    let before = fs::read(&bundle).unwrap();
+    let again = source.run(&args, Some(BUNDLE_PASSPHRASE));
+    assert_eq!(again.status.code(), Some(4));
+    assert_eq!(fs::read(&bundle).unwrap(), before);
+}
+
+#[test]
+fn import_refuses_a_database_with_data_unless_replace_keeps_a_copy() {
+    let source = filled_sandbox();
+    let bundle = source.path("move.bundle");
+    let file = bundle.to_str().unwrap();
+    source.ok_with(
+        &["migrate", "export", file, "--passphrase-stdin"],
+        Some(BUNDLE_PASSPHRASE),
+    );
+    let target = Sandbox::new();
+    target.ok(&[
+        "add",
+        "local-note",
+        "-t",
+        "work",
+        "-d",
+        "Local",
+        "-b",
+        "Only here",
+    ]);
+    let import = ["migrate", "import", file, "--passphrase-stdin"];
+    assert_eq!(
+        target.run(&import, Some(BUNDLE_PASSPHRASE)).status.code(),
+        Some(4)
+    );
+    assert!(target.ok(&["show", "local-note"]).contains("Only here"));
+    let replace = ["migrate", "import", file, "--passphrase-stdin", "--replace"];
+    let text = target.ok_with(&replace, Some(BUNDLE_PASSPHRASE));
+    assert!(text.contains("memory-before-import-"), "{text}");
+    assert_eq!(target.code(&["show", "local-note"]), 3);
+    assert!(target.ok(&["show", "kept-note"]).contains("Findable words"));
+    let copies: Vec<_> = fs::read_dir(target.path("."))
+        .unwrap()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("memory-before-import-")
+        })
+        .collect();
+    assert_eq!(copies.len(), 1);
 }

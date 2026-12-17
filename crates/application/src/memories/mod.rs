@@ -3,12 +3,14 @@
 mod add;
 mod append;
 mod edit;
+mod index;
 mod queries;
 mod status;
 
 pub use add::{AddMemory, AddMemoryInput};
 pub use append::AppendMemory;
 pub use edit::{EditMemory, EditMemoryInput};
+pub use index::IndexQueries;
 pub use queries::{ListInput, MemoryQueries};
 pub use status::{ChangeMemoryStatus, StatusChange};
 
@@ -43,6 +45,8 @@ mod tests {
         memory: RefCell<Option<Memory>>,
         inside: Cell<bool>,
         read_outside: Cell<bool>,
+        reads: RefCell<Vec<(String, i64)>>,
+        filter: RefCell<Option<MemoryFilter>>,
     }
 
     impl MemoryRepository for Store {
@@ -64,8 +68,18 @@ mod tests {
             *self.memory.borrow_mut() = None;
             Ok(())
         }
-        fn summaries(&self, _: &MemoryFilter) -> Result<Vec<MemorySummary>, AppError> {
+        fn summaries(&self, filter: &MemoryFilter) -> Result<Vec<MemorySummary>, AppError> {
+            *self.filter.borrow_mut() = Some(filter.clone());
             Ok(Vec::new())
+        }
+        fn record_reads(&self, names: &[MemoryName], at: Timestamp) -> Result<(), AppError> {
+            let mut reads = self.reads.borrow_mut();
+            reads.extend(
+                names
+                    .iter()
+                    .map(|name| (name.as_str().to_owned(), at.unix_seconds())),
+            );
+            Ok(())
         }
         fn all(&self) -> Result<Vec<Memory>, AppError> {
             Ok(Vec::new())
@@ -115,6 +129,8 @@ mod tests {
             memory: RefCell::new(Some(memory)),
             inside: Cell::new(false),
             read_outside: Cell::new(false),
+            reads: RefCell::new(Vec::new()),
+            filter: RefCell::new(None),
         }
     }
 
@@ -141,5 +157,36 @@ mod tests {
         assert_eq!(saved.description.as_str(), "Edited");
         assert_eq!(saved.status, Status::Archived);
         assert_eq!(saved.updated, Timestamp::from_unix_seconds(7));
+    }
+
+    #[test]
+    fn show_counts_a_read_for_each_memory_it_returns() {
+        let store = store();
+        let queries = MemoryQueries::new(&store, &store);
+        assert!(queries.show(&["note".to_owned()]).is_ok());
+        assert_eq!(*store.reads.borrow(), [("note".to_owned(), 7)]);
+        store.memory.borrow_mut().take();
+        assert!(queries.show(&["note".to_owned()]).is_err());
+        assert_eq!(store.reads.borrow().len(), 1);
+    }
+
+    #[test]
+    fn list_unused_looks_before_the_cutoff_and_checks_the_days() {
+        let store = store();
+        let queries = MemoryQueries::new(&store, &store);
+        let mut input = ListInput {
+            unused: true,
+            ..ListInput::default()
+        };
+        queries.list(&input).unwrap();
+        let expected = Timestamp::from_unix_seconds(7 - 60 * 86_400);
+        assert_eq!(
+            *store.filter.borrow(),
+            Some(MemoryFilter::Unused { before: expected })
+        );
+        input.days = Some(3651);
+        assert!(queries.list(&input).is_err());
+        input.days = Some(0);
+        assert!(queries.list(&input).is_err());
     }
 }

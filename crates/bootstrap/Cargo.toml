@@ -21,6 +21,7 @@ rustymem-infrastructure.workspace = true
 rustymem-presentation.workspace = true
 
 [dev-dependencies]
+rusqlite.workspace = true
 tempfile.workspace = true
 serde_json.workspace = true
 
