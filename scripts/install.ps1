@@ -8,42 +8,48 @@ $Asset = "rustymem-$Target.zip"
 $InstallDir = if ($env:RUSTYMEM_INSTALL_DIR) { $env:RUSTYMEM_INSTALL_DIR } else { Join-Path $env:USERPROFILE '.local\bin' }
 $TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("rustymem-" + [System.Guid]::NewGuid().ToString('N'))
 
-# Downloads the release zip, verifies its checksum and installs the binary; returns the path or $null.
+# Installs the release zip; returns the path, $null when no release is available, and throws when it is broken.
 function Install-Release {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $ProgressPreference = 'SilentlyContinue'
+    Write-Host "Downloading $Asset."
+    $zip = Join-Path $TmpDir $Asset
     try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        $ProgressPreference = 'SilentlyContinue'
-        Write-Output "Downloading $Asset."
-        $zip = Join-Path $TmpDir $Asset
         Invoke-WebRequest -Uri "$BaseUrl/$Asset" -OutFile $zip -UseBasicParsing
         Invoke-WebRequest -Uri "$BaseUrl/$Asset.sha256" -OutFile "$zip.sha256" -UseBasicParsing
-
-        Write-Output 'Verifying the checksum.'
-        $expected = ((Get-Content -Raw "$zip.sha256").Trim() -split '\s+')[0].ToLowerInvariant()
-        $actual = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLowerInvariant()
-        if ($expected -ne $actual) {
-            Write-Warning "Checksum mismatch. Expected $expected, got $actual."
-            return $null
-        }
-        Write-Output 'Checksum is correct.'
-
-        $extract = Join-Path $TmpDir 'extract'
-        Expand-Archive -Path $zip -DestinationPath $extract -Force
-        $exe = Join-Path $extract 'rustymem.exe'
-        if (-not (Test-Path $exe)) {
-            Write-Warning 'The archive does not contain rustymem.exe.'
-            return $null
-        }
-        New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-        $dest = Join-Path $InstallDir 'rustymem.exe'
-        Copy-Item -Path $exe -Destination $dest -Force
-        return $dest
     }
     catch {
-        Write-Warning "Release install failed: $($_.Exception.Message)"
+        Write-Warning "Could not download the release: $($_.Exception.Message)"
         Write-Warning 'No release may be published yet.'
         return $null
     }
+
+    Write-Host 'Verifying the checksum.'
+    $expected = ((Get-Content -Raw "$zip.sha256").Trim() -split '\s+')[0].ToLowerInvariant()
+    $actual = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLowerInvariant()
+    if (-not $expected) {
+        throw 'The checksum file is empty. The release is broken; not installing.'
+    }
+    if ($expected -ne $actual) {
+        throw "Checksum mismatch. Expected $expected, got $actual. The release may be tampered with; not installing."
+    }
+    Write-Host 'Checksum is correct.'
+
+    $extract = Join-Path $TmpDir 'extract'
+    try {
+        Expand-Archive -Path $zip -DestinationPath $extract -Force
+    }
+    catch {
+        throw "Could not extract the archive: $($_.Exception.Message). The release is broken; not installing."
+    }
+    $exe = Join-Path $extract 'rustymem.exe'
+    if (-not (Test-Path $exe)) {
+        throw 'The archive does not contain rustymem.exe. The release is broken; not installing.'
+    }
+    New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+    $dest = Join-Path $InstallDir 'rustymem.exe'
+    Copy-Item -Path $exe -Destination $dest -Force
+    return $dest
 }
 
 # Builds and installs from source with cargo; returns the path or $null.
@@ -54,7 +60,7 @@ function Install-WithCargo {
         Write-Warning "Manual command: cargo install --locked --git https://github.com/$Repo rustymem-db"
         return $null
     }
-    Write-Output 'Falling back to cargo install from source. This can take several minutes.'
+    Write-Host 'Falling back to cargo install from source. This can take several minutes.'
     & cargo install --locked --git "https://github.com/$Repo" rustymem-db
     if ($LASTEXITCODE -ne 0) {
         Write-Warning 'cargo install failed.'
@@ -83,7 +89,7 @@ function Main {
     try {
         $installed = Install-Release
         if (-not $installed) {
-            Write-Output 'Release install did not complete.'
+            Write-Output 'No release is available.'
             $installed = Install-WithCargo
         }
         if (-not $installed) { exit 1 }
@@ -93,6 +99,10 @@ function Main {
         Write-Output 'Next steps.'
         Write-Output 'Step 1: claude plugin marketplace add joelnicolastorello/rustymem-db'
         Write-Output 'Step 2: claude plugin install rustymem-db@rustymem-db'
+    }
+    catch {
+        [Console]::Error.WriteLine("Error: $($_.Exception.Message)")
+        exit 1
     }
     finally {
         if (Test-Path $TmpDir) { Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue }

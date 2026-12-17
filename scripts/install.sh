@@ -67,7 +67,7 @@ sha256_of() {
   fi
 }
 
-# Downloads, verifies and installs the release binary; returns non-zero on any failure.
+# Installs the release binary; returns 1 when no release is available and 2 when it is broken or tampered.
 install_release() {
   target=$(detect_target) || {
     warn "Unsupported operating system or architecture: $(uname -s) $(uname -m)."
@@ -87,32 +87,36 @@ install_release() {
   say "Verifying the checksum."
   expected=$(cut -d ' ' -f 1 "${TMP_DIR}/${asset}.sha256" | tr -d '[:space:]' | tr 'A-F' 'a-f')
   actual=$(sha256_of "${TMP_DIR}/${asset}") || {
-    warn "Neither shasum nor sha256sum is available."
-    return 1
+    warn "Error: neither shasum nor sha256sum is available, so the download cannot be verified."
+    return 2
   }
-  if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
-    warn "Checksum mismatch. Expected ${expected:-nothing}, got ${actual}."
-    return 1
+  if [ -z "$expected" ]; then
+    warn "Error: the checksum file is empty. The release is broken; not installing."
+    return 2
+  fi
+  if [ "$expected" != "$actual" ]; then
+    warn "Error: checksum mismatch. Expected ${expected}, got ${actual}. The release may be tampered with; not installing."
+    return 2
   fi
   say "Checksum is correct."
   mkdir -p "${TMP_DIR}/extract"
   tar -xzf "${TMP_DIR}/${asset}" -C "${TMP_DIR}/extract" || {
-    warn "Could not extract the archive."
-    return 1
+    warn "Error: could not extract the archive. The release is broken; not installing."
+    return 2
   }
   if [ ! -f "${TMP_DIR}/extract/${BIN}" ]; then
-    warn "The archive does not contain the ${BIN} binary."
-    return 1
+    warn "Error: the archive does not contain the ${BIN} binary. The release is broken; not installing."
+    return 2
   fi
   mkdir -p "$INSTALL_DIR"
   install -m 755 "${TMP_DIR}/extract/${BIN}" "${INSTALL_DIR}/${BIN}" || {
-    warn "Could not write to ${INSTALL_DIR}."
-    return 1
+    warn "Error: could not write to ${INSTALL_DIR}."
+    return 2
   }
   INSTALLED_PATH="${INSTALL_DIR}/${BIN}"
 }
 
-# Builds and installs from source with cargo when the release path failed.
+# Builds and installs from source with cargo when no release could be downloaded.
 install_with_cargo() {
   if ! command -v cargo >/dev/null 2>&1; then
     warn "Cargo was not found, so the source fallback is not possible."
@@ -144,9 +148,14 @@ main() {
   TMP_DIR=$(mktemp -d 2>/dev/null || mktemp -d -t rustymem)
   trap cleanup EXIT INT TERM
 
-  if ! install_release; then
-    say "Release install did not complete."
+  # Falls back to cargo only when no release is available; a broken release stops here.
+  status=0
+  install_release || status=$?
+  if [ "$status" -eq 1 ]; then
+    say "No release is available."
     install_with_cargo || exit 1
+  elif [ "$status" -ne 0 ]; then
+    exit 1
   fi
 
   say "Installed rustymem at ${INSTALLED_PATH}."
