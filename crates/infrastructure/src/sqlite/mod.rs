@@ -125,6 +125,13 @@ fn create_private_dir(dir: &Path) -> Result<(), AppError> {
 }
 
 /// Makes the database file readable only by the user on Unix.
+#[cfg_attr(
+    not(unix),
+    allow(
+        clippy::unnecessary_wraps,
+        reason = "it can only fail on Unix, where it sets permissions"
+    )
+)]
 fn restrict_file(path: &Path) -> Result<(), AppError> {
     #[cfg(unix)]
     {
