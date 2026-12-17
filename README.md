@@ -1,6 +1,6 @@
 # rustymem-db
 
-Long-term memory for Claude Code and Codex that costs as few tokens as possible.
+Long-term memory for Claude Code that costs as few tokens as possible.
 
 Instead of loose Markdown files loaded into every session, memories live in one SQLite database.
 Each session starts with a compact index (pinned rules plus topics with counts, about 3,000
@@ -25,8 +25,6 @@ rustymem-db keeps the memory outside the conversation and loads only what is nee
 - **Passwords out of the text.** Hosts and users live in the database; secrets live in the system
   keychain and are never printed unless asked for.
 - **Remembers to save.** After many steps without saving, a hook reminds the assistant once.
-- **One memory for several assistants.** Claude Code and Codex (or any agent with a shell) read
-  and write the same database.
 - **Safe to keep.** Daily backups, transactions, and an export to plain Markdown.
 
 ## Install
@@ -80,31 +78,6 @@ rustymem-db keeps the memory outside the conversation and loads only what is nee
    Pinned memories always show; if they alone take more than the budget, the index says so.
 7. Optional, in your `CLAUDE.md`: "Look up hosts and credentials with `rustymem find` and
    `rustymem cred show <name> --reveal` before asking me."
-
-## Using it with Codex
-
-Codex has no plugin for this, but `rustymem` is a plain command, so Codex shares the same database
-as Claude Code. Tested with Codex CLI 0.177 on macOS.
-
-1. Install the binary (step 1 of Install).
-2. Codex runs commands in a sandbox that cannot open the database, so every `rustymem` command
-   fails with "Operation not permitted". Make the data folder writable in `~/.codex/config.toml`
-   (on Linux the folder is `~/.local/share/rustymem-db`):
-
-```toml
-[sandbox_workspace_write]
-writable_roots = ["/Users/<you>/Library/Application Support/rustymem-db"]
-```
-
-3. Tell Codex to use it, in `~/.codex/AGENTS.md` or a project's `AGENTS.md`: "Your memory is
-   rustymem. At the start run `rustymem index`; search with `rustymem find <words>` and read with
-   `rustymem show <name>`; save with `rustymem add` or `rustymem append`."
-
-Memories then work. The sandbox still hides the keychain, so `cred show --reveal` answers "secret
-not found"; secrets are readable only when Codex runs with full access. Codex has no hooks here,
-so there is no automatic index at start or save reminder: the `AGENTS.md` text does that job.
-
-The same `AGENTS.md` approach works for other agents with a shell, such as Gemini CLI or Aider.
 
 ## Uninstall
 

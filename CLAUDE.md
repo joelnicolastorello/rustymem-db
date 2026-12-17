@@ -28,6 +28,14 @@ decisions 0006 to 0009. What the fixes did not cover:
 
 Public at https://github.com/joelnicolastorello/rustymem-db since 2026-12-16; tag `v0.2.0` runs
 the release workflow. GitHub cancelled the x86_64-apple-darwin job twice for lack of macOS
-runners, so that 0.2.0 asset was built on the maintainer's Mac and uploaded by hand. Checked with Codex CLI 0.177: its default sandbox blocks the database
-(documented in the README); with the data folder as a writable root memories work, but the
-keychain stays hidden, so secrets need full access.
+runners, so that 0.2.0 asset was built on the maintainer's Mac and uploaded by hand.
+
+## Pending (to polish before announcing it more widely)
+
+- Export and migrate for a reinstall or an update: one command that packs the database and the
+  secrets and restores them on the new install (or new machine), so nobody handles the SQLite
+  file or the keychain by hand. It should also cover the macOS re-key after a new binary
+  (today `scripts/rekey-keychain-macos.sh`, decision 0009).
+- Autosave reminder timing: the `Stop` hook asks to save after 25 tool calls, which lands at
+  random moments (for example in the middle of a wait). Look for a better trigger, such as the
+  end of a task, a pause before compaction, or a quieter nudge in the index.
