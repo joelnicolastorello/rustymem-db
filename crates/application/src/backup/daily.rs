@@ -144,14 +144,15 @@ mod tests {
 
     #[test]
     fn writes_today_once_and_keeps_the_newest() {
+        let folder = std::env::temp_dir().join("backups");
         let fakes = fakes(
-            "/backups",
+            folder.to_str().unwrap(),
             &["memory-2026-12-14.db", "memory-2026-12-15.db"],
         );
         assert_eq!(run(&fakes), DailyBackupOutcome::Written { removed: 1 });
         assert_eq!(
             *fakes.copies.borrow(),
-            [PathBuf::from("/backups/memory-2026-12-16.db")]
+            [folder.join("memory-2026-12-16.db")]
         );
         fakes
             .names

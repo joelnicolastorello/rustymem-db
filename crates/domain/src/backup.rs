@@ -138,10 +138,9 @@ mod tests {
     #[test]
     fn folders_must_be_absolute_or_off() {
         assert_eq!(BackupDir::parse(" off ").unwrap(), BackupDir::Off);
-        assert_eq!(
-            BackupDir::parse("/tmp/backups").unwrap().as_str(),
-            "/tmp/backups"
-        );
+        let folder = std::env::temp_dir().join("backups");
+        let folder = folder.to_str().unwrap();
+        assert_eq!(BackupDir::parse(folder).unwrap().as_str(), folder);
         assert_eq!(
             BackupDir::parse("backups").unwrap_err().reason,
             Reason::NotAbsolute
