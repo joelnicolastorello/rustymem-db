@@ -1,6 +1,6 @@
 {
   "name": "rustymem-db",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Token-frugal long-term memory in SQLite: a compact session index, full-text search on demand, keychain-backed credentials and autosave reminders.",
   "author": {
     "name": "rustymem-db contributors"

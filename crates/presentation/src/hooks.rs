@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use rustymem_application::{AppError, MemoryQueries, ObserveStop, PruneSessions, StopInput};
+use rustymem_application::{
+    AppError, MemoryQueries, ObserveStop, PruneSessions, RunDailyBackup, StopInput,
+};
 use rustymem_domain::{AutosaveDecision, StopState};
 use serde::Deserialize;
 
@@ -19,20 +21,23 @@ struct HookInput {
     stop_hook_active: Option<bool>,
 }
 
-/// Runs a hook: errors go to standard error and the exit code is always 0.
+/// Runs a hook: errors go to standard error and the exit code is always 0; a session that starts
+/// without memory is also told so on standard output, which the assistant reads.
 pub(crate) fn run(event: HookEvent, services: &Services<'_>) -> ExitCode {
     let input = read_input();
-    let outcome = match event {
-        HookEvent::SessionStart => session_start(services),
-        HookEvent::Stop => stop(services, &input),
+    let text = match event {
+        HookEvent::SessionStart => session_start(services).unwrap_or_else(|error| {
+            let detail = messages::error(&error);
+            report(&detail);
+            messages::memory_unavailable(&detail)
+        }),
+        HookEvent::Stop => stop(services, &input).unwrap_or_else(|error| {
+            report(&messages::error(&error));
+            String::new()
+        }),
     };
-    match outcome {
-        Ok(text) => {
-            if let Err(error) = write_out(&text) {
-                report(&error.to_string());
-            }
-        }
-        Err(error) => report(&messages::error(&error)),
+    if let Err(error) = write_out(&text) {
+        report(&error.to_string());
     }
     ExitCode::SUCCESS
 }
@@ -45,14 +50,28 @@ fn read_input() -> HookInput {
         .unwrap_or_default()
 }
 
-/// Prints the index after forgetting old sessions.
+/// Prints the index after forgetting old sessions and taking the daily backup; a failed backup
+/// is added to the index so the assistant can tell the user.
 fn session_start(services: &Services<'_>) -> Result<String, AppError> {
     if let Err(error) = PruneSessions::new(services.sessions, services.clock).execute() {
         report(&messages::error(&error));
     }
+    let backup = RunDailyBackup::new(
+        services.settings,
+        services.database,
+        services.backups,
+        services.clock,
+    )
+    .execute();
     let index = MemoryQueries::new(services.memories, services.topics, services.settings)
         .session_index()?;
-    Ok(render::index(&index))
+    let mut text = render::index(&index);
+    if let Err(error) = backup {
+        let detail = messages::error(&error);
+        report(&detail);
+        text.push_str(&messages::backup_failed(&detail));
+    }
+    Ok(text)
 }
 
 /// Blocks the stop once with a reminder when the session worked long without saving.

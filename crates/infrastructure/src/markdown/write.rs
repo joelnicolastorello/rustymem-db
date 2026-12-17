@@ -1,9 +1,10 @@
 //! Writing an export folder: one file per memory plus topic and credential lists.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 
-use rustymem_application::{AppError, ExportBundle, MemorySink, TopicSummary};
+use rustymem_application::{AppError, Entity, ExportBundle, MemorySink, TopicSummary};
 use rustymem_domain::{Credential, Description, Host, Memory, SecretState, Username};
 
 use super::MarkdownFiles;
@@ -93,8 +94,24 @@ fn credential_line(credential: &Credential) -> String {
     )
 }
 
+/// Whether the folder exists and holds anything.
+fn holds_files(dir: &Path) -> Result<bool, AppError> {
+    match fs::read_dir(dir) {
+        Ok(mut entries) => Ok(entries.next().is_some()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(failure(dir)(error)),
+    }
+}
+
 impl MemorySink for MarkdownFiles {
+    // Refuses a folder with files, so an export never mixes with an older one.
     fn write(&self, dir: &Path, bundle: &ExportBundle) -> Result<u32, AppError> {
+        if holds_files(dir)? {
+            return Err(AppError::AlreadyExists {
+                entity: Entity::Folder,
+                name: dir.display().to_string(),
+            });
+        }
         let memories_dir = dir.join("memories");
         fs::create_dir_all(&memories_dir).map_err(failure(&memories_dir))?;
         let mut written = 0_u32;

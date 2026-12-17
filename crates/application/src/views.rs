@@ -1,8 +1,8 @@
 //! Read models and raw records that cross the application boundary.
 
 use rustymem_domain::{
-    Credential, Description, IndexBudget, Memory, MemoryKind, MemoryName, Pin, ResultLimit,
-    SearchText, SessionProgress, Status, TopicName,
+    Activity, Credential, Description, IndexBudget, Memory, MemoryKind, MemoryName, Pin,
+    ResultLimit, SearchText, SessionProgress, Status, TopicName,
 };
 
 /// One line of a memory listing.
@@ -75,8 +75,7 @@ pub struct SessionState {
 /// Activity read from a transcript since an offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TranscriptDelta {
-    pub tool_calls: u32,
-    pub memory_writes: u32,
+    pub activity: Activity,
     pub next_offset: u64,
 }
 

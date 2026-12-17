@@ -61,22 +61,27 @@ impl Sandbox {
     }
 }
 
-/// Writes a transcript with some tool calls, the last one optionally a memory write.
-fn transcript(path: &Path, calls: usize, with_save: bool) {
-    let lines: Vec<String> = (0..calls)
-        .map(|index| {
-            let command = if with_save && index == calls - 1 { "rustymem add x" } else { "ls" };
-            format!(
-                "{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{{\"command\":\"{command}\"}}}}]}}}}\n"
-            )
-        })
-        .collect();
+/// Appends one assistant tool call per shell command to a transcript.
+fn transcript(path: &Path, commands: &[&str]) {
     let mut file = fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
         .unwrap();
-    file.write_all(lines.concat().as_bytes()).unwrap();
+    for command in commands {
+        let line = serde_json::json!({
+            "type": "assistant",
+            "message": {"content": [
+                {"type": "tool_use", "name": "Bash", "input": {"command": command}}
+            ]}
+        });
+        writeln!(file, "{line}").unwrap();
+    }
+}
+
+/// The hook JSON of a stop in session `s1`.
+fn stop_input(log: &Path) -> String {
+    serde_json::json!({"session_id": "s1", "transcript_path": log}).to_string()
 }
 
 #[test]
@@ -170,9 +175,25 @@ fn errors_have_documented_exit_codes() {
 }
 
 #[test]
-fn the_session_index_stays_within_its_budget() {
+fn pinned_memories_always_show_and_topics_fit_the_budget() {
     let sandbox = Sandbox::new();
     sandbox.ok(&["config", "set", "index-budget", "600"]);
+    for number in 0..30 {
+        let topic = format!("topic-{number}");
+        sandbox.ok(&[
+            "add",
+            &format!("note-{number}"),
+            "-t",
+            &topic,
+            "-d",
+            "A note",
+        ]);
+    }
+    sandbox.ok(&["add", "rule", "-t", "rules", "-d", "A pinned rule", "--pin"]);
+    let index = sandbox.ok(&["index"]);
+    assert!(index.chars().count() <= 600, "{index}");
+    assert!(index.contains("- rule: A pinned rule"), "{index}");
+    assert!(index.contains("more lines"), "{index}");
     for number in 0..40 {
         let name = format!("rule-{number}");
         sandbox.ok(&[
@@ -186,14 +207,12 @@ fn the_session_index_stays_within_its_budget() {
         ]);
     }
     let index = sandbox.ok(&["index"]);
-    assert!(
-        index.chars().count() <= 600,
-        "{} chars",
-        index.chars().count()
-    );
-    assert!(index.contains("more lines"), "{index}");
+    assert!(index.contains("- rule-39: A pinned rule"), "{index}");
+    assert!(index.contains("Pinned memories alone take"), "{index}");
+    let doctor = sandbox.ok(&["doctor"]);
+    assert!(doctor.contains("of 600 characters"), "{doctor}");
     let json: Value = serde_json::from_str(&sandbox.ok(&["--json", "index"])).unwrap();
-    assert_eq!(json["pinned"].as_array().unwrap().len(), 40);
+    assert_eq!(json["pinned"].as_array().unwrap().len(), 41);
 }
 
 #[test]
@@ -215,7 +234,7 @@ fn import_and_export_round_trip() {
     let map_arg = map_arg.to_str().unwrap();
     let dry = sandbox.ok(&["import", source_arg, "--map", map_arg, "--dry-run"]);
     assert!(
-        dry.starts_with("dry run, nothing written: 2 new, 0 replaced, 1 skipped"),
+        dry.starts_with("dry run, nothing written: 2 new, 0 replaced, 0 kept, 1 skipped"),
         "{dry}"
     );
     assert!(
@@ -223,16 +242,19 @@ fn import_and_export_round_trip() {
             .ok(&["import", source_arg, "--map", map_arg])
             .starts_with("2 new")
     );
+    let again = sandbox.ok(&["import", source_arg, "--map", map_arg]);
+    assert!(again.starts_with("0 new, 0 replaced, 2 kept"), "{again}");
+    let replaced = sandbox.ok(&["import", source_arg, "--map", map_arg, "--replace"]);
     assert!(
-        sandbox
-            .ok(&["import", source_arg, "--map", map_arg])
-            .starts_with("0 new, 2 replaced")
+        replaced.starts_with("0 new, 2 replaced, 0 kept"),
+        "{replaced}"
     );
     let rule = sandbox.ok(&["show", "rule"]);
     assert!(rule.contains("[user · feedback · pinned"), "{rule}");
     assert!(rule.contains("A rule: quoted"), "{rule}");
     let export = sandbox.path("export");
     sandbox.ok(&["export", export.to_str().unwrap()]);
+    assert_eq!(sandbox.code(&["export", export.to_str().unwrap()]), 4);
     let copy = Sandbox::new();
     let memories = export.join("memories");
     assert!(
@@ -246,20 +268,42 @@ fn import_and_export_round_trip() {
 fn the_stop_hook_reminds_once_and_respects_saves() {
     let sandbox = Sandbox::new();
     let log = sandbox.path("session.jsonl");
-    let input = format!(
-        "{{\"session_id\":\"s1\",\"transcript_path\":\"{}\"}}",
-        log.display()
-    );
-    transcript(&log, 30, false);
+    let input = stop_input(&log);
+    transcript(&log, &["ls"; 30]);
     let first = sandbox.ok_with(&["hook", "stop"], Some(&input));
     let block: Value = serde_json::from_str(&first).unwrap();
     assert_eq!(block["decision"], "block");
     assert_eq!(sandbox.ok_with(&["hook", "stop"], Some(&input)), "");
-    transcript(&log, 30, true);
+    let mut saved_last = vec!["ls"; 29];
+    saved_last.push("rustymem add x -t general -d y");
+    transcript(&log, &saved_last);
     assert_eq!(sandbox.ok_with(&["hook", "stop"], Some(&input)), "");
     sandbox.ok(&["config", "set", "autosave", "off"]);
-    transcript(&log, 60, false);
+    transcript(&log, &["ls"; 60]);
     assert_eq!(sandbox.ok_with(&["hook", "stop"], Some(&input)), "");
+}
+
+#[test]
+fn only_calls_after_the_last_save_count_and_reads_are_not_saves() {
+    let sandbox = Sandbox::new();
+    let log = sandbox.path("session.jsonl");
+    let input = stop_input(&log);
+    let mut reads = vec!["sshpass -p \"$(rustymem cred show box --reveal)\" ssh root@10.0.0.1"];
+    reads.extend(["rustymem find ssh"; 24]);
+    transcript(&log, &reads);
+    assert!(
+        sandbox
+            .ok_with(&["hook", "stop"], Some(&input))
+            .contains("block")
+    );
+    let mut early_save = vec!["rustymem append x more"];
+    early_save.extend(["ls"; 25]);
+    transcript(&log, &early_save);
+    assert!(
+        sandbox
+            .ok_with(&["hook", "stop"], Some(&input))
+            .contains("block")
+    );
 }
 
 #[test]
@@ -277,6 +321,8 @@ fn hooks_never_fail_the_session() {
         .output()
         .unwrap();
     assert_eq!(broken.status.code(), Some(0));
+    let told = String::from_utf8(broken.stdout).unwrap();
+    assert!(told.contains("rustymem memory: unavailable"), "{told}");
     let relative = "{\"session_id\":\"s\",\"transcript_path\":\"relative.jsonl\"}";
     assert_eq!(sandbox.ok_with(&["hook", "stop"], Some(relative)), "");
 }
@@ -303,4 +349,45 @@ fn credentials_keep_metadata_without_secrets() {
     let json: Value = serde_json::from_str(&sandbox.ok(&["--json", "cred", "list"])).unwrap();
     assert_eq!(json[0]["has_secret"], false);
     assert_eq!(sandbox.code(&["cred", "add", "bad", "--port", "70000"]), 5);
+}
+
+#[test]
+fn backups_copy_the_database_and_keep_the_newest_daily_ones() {
+    let sandbox = Sandbox::new();
+    sandbox.ok(&["add", "note", "-t", "general", "-d", "Kept in the copy"]);
+    let copy = sandbox.path("copies/one.db");
+    let copy_arg = copy.to_str().unwrap();
+    sandbox.ok(&["backup", copy_arg]);
+    assert_eq!(sandbox.code(&["backup", copy_arg]), 4);
+    assert!(
+        sandbox
+            .ok(&["--db", copy_arg, "show", "note"])
+            .contains("Kept in the copy")
+    );
+    let daily = sandbox.path("daily");
+    fs::create_dir(&daily).unwrap();
+    for file in ["memory-2000-01-01.db", "memory-2000-01-02.db", "notes.txt"] {
+        fs::write(daily.join(file), "x").unwrap();
+    }
+    assert_eq!(sandbox.code(&["config", "set", "backup-dir", "daily"]), 5);
+    sandbox.ok(&["config", "set", "backup-dir", daily.to_str().unwrap()]);
+    sandbox.ok(&["config", "set", "backup-keep", "2"]);
+    sandbox.ok_with(&["hook", "session-start"], Some("{}"));
+    sandbox.ok_with(&["hook", "session-start"], Some("{}"));
+    let mut files: Vec<String> = fs::read_dir(&daily)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 3, "{files:?}");
+    assert_eq!(files[0], "memory-2000-01-02.db");
+    assert!(files[1].starts_with("memory-20") && files[1] != files[0]);
+    assert_eq!(files[2], "notes.txt");
+    let today = daily.join(&files[1]);
+    assert!(
+        sandbox
+            .ok(&["--db", today.to_str().unwrap(), "show", "note"])
+            .contains("Kept")
+    );
+    assert!(sandbox.ok(&["doctor"]).contains("daily backups: 2 in"));
 }

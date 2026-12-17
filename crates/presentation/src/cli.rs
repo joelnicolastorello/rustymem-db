@@ -82,8 +82,11 @@ pub enum Command {
     },
     /// Import Markdown memory files, such as a Claude Code memory folder.
     Import(ImportArgs),
-    /// Export memories, topics and credential metadata (never secrets) as Markdown.
+    /// Export memories, topics and credential metadata (never secrets) as Markdown into a new or
+    /// empty folder.
     Export { dir: PathBuf },
+    /// Write a consistent copy of the database to a new file.
+    Backup { file: PathBuf },
     /// Check the database, the keychain and the settings.
     Doctor,
     /// Entry points for Claude Code hooks; they read the hook JSON from standard input.
@@ -181,7 +184,8 @@ pub struct CredArgs {
     pub user: Option<String>,
     #[arg(long)]
     pub note: Option<String>,
-    /// Read the secret from standard input; it goes to the system keychain only.
+    /// Read the secret from standard input, or ask for it without echo at a terminal; it goes to
+    /// the system keychain only.
     #[arg(long)]
     pub secret_stdin: bool,
 }
@@ -205,6 +209,9 @@ pub struct ImportArgs {
     /// Topic for files without one.
     #[arg(long, default_value = "general")]
     pub topic: String,
+    /// Replace memories that are already stored; by default they are kept.
+    #[arg(long)]
+    pub replace: bool,
     /// Validate and count without writing.
     #[arg(long)]
     pub dry_run: bool,

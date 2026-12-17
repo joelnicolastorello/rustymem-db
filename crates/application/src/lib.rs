@@ -1,6 +1,7 @@
 //! Use cases and ports of rustymem-db.
 
 mod autosave;
+mod backup;
 mod credentials;
 mod error;
 mod memories;
@@ -8,10 +9,12 @@ mod ports;
 mod search;
 mod settings;
 mod topics;
+mod transaction;
 mod transfer;
 mod views;
 
 pub use autosave::{ObserveStop, PruneSessions, StopInput};
+pub use backup::{BackupDatabase, DailyBackupOutcome, RunDailyBackup};
 pub use credentials::{CredentialQueries, RemoveCredential, SaveCredential, SaveCredentialInput};
 pub use error::{AppError, Entity};
 pub use memories::{
@@ -19,9 +22,9 @@ pub use memories::{
     ListInput, MemoryQueries, StatusChange,
 };
 pub use ports::{
-    Clock, CredentialRepository, MemoryRepository, MemorySink, MemorySource, SearchIndex,
-    SecretVault, SessionRepository, SettingsRepository, TopicRepository, TranscriptReader,
-    UnitOfWork,
+    BackupFolder, Clock, CredentialRepository, DatabaseBackup, MemoryRepository, MemorySink,
+    MemorySource, SearchIndex, SecretVault, SessionRepository, SettingsRepository, TopicRepository,
+    TranscriptReader, UnitOfWork,
 };
 pub use search::{Search, SearchInput};
 pub use settings::{ChangeSetting, SettingsQuery};

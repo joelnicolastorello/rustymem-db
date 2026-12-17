@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use rustymem_domain::{
-    Credential, CredentialName, Description, Memory, MemoryName, SecretValue, SessionId,
-    SettingKey, Settings, Timestamp, TopicName,
+    Credential, CredentialName, DailyBackupName, Description, Memory, MemoryName, SecretValue,
+    SessionId, SettingKey, Settings, Timestamp, TopicName,
 };
 
 use crate::error::AppError;
@@ -99,7 +99,7 @@ pub trait SessionRepository {
 
 /// Reads assistant transcripts.
 pub trait TranscriptReader {
-    /// Counts tool calls and memory writes after a byte offset.
+    /// Counts the tool calls after a byte offset, in order, with their shell commands.
     fn read_since(&self, path: &Path, offset: u64) -> Result<TranscriptDelta, AppError>;
 }
 
@@ -113,8 +113,23 @@ pub trait MemorySource {
 
 /// Writes memory files for export.
 pub trait MemorySink {
-    /// Writes a bundle into a folder; returns how many files it wrote.
+    /// Writes a bundle into a new or empty folder, so no file of an older export stays behind;
+    /// a folder that holds files fails with `AlreadyExists`. Returns how many files it wrote.
     fn write(&self, dir: &Path, bundle: &ExportBundle) -> Result<u32, AppError>;
+}
+
+/// Consistent copies of the whole database.
+pub trait DatabaseBackup {
+    /// Writes a copy to a new file, creating its folder; an existing file fails with `AlreadyExists`.
+    fn copy_to(&self, file: &Path) -> Result<(), AppError>;
+}
+
+/// The folder that holds the automatic daily backups.
+pub trait BackupFolder {
+    /// The daily backups in the folder, ignoring every other file; none when it does not exist.
+    fn daily_backups(&self, dir: &Path) -> Result<Vec<DailyBackupName>, AppError>;
+    /// Deletes one daily backup.
+    fn remove(&self, dir: &Path, name: &DailyBackupName) -> Result<(), AppError>;
 }
 
 /// Runs several writes as one transaction.

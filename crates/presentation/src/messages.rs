@@ -15,6 +15,10 @@ pub(crate) const NOTHING_LISTED: &str = "Nothing to list.";
 pub(crate) const SECRET_STORED: &str = "in keychain (--reveal prints it)";
 pub(crate) const SECRET_ABSENT: &str = "none";
 pub(crate) const KEYCHAIN_OK: &str = "keychain: ok";
+pub(crate) const BACKUPS_OFF: &str =
+    "daily backups: off (turn on with rustymem config set backup-dir FOLDER)\n";
+pub(crate) const KEPT_HINT: &str =
+    "Kept memories were already stored; add --replace to overwrite them.\n";
 /// No home folder to hold the default database.
 pub const NO_HOME: &str = "no home folder found; pass --db FILE or set RUSTYMEM_DB";
 
@@ -33,19 +37,60 @@ pub(crate) fn index_more(hidden: usize) -> String {
     format!("(+{hidden} more lines: rustymem list --pinned / rustymem topics)")
 }
 
+/// Line that warns that the pinned memories alone exceed the index budget.
+pub(crate) fn index_over_budget(used: usize, budget: usize) -> String {
+    format!(
+        "(Pinned memories alone take {used} of the {budget} characters of the index budget: unpin some with `rustymem edit NAME --unpin` or raise it with `rustymem config set index-budget N`.)"
+    )
+}
+
+/// What the session start hook prints when memory cannot be read.
+pub(crate) fn memory_unavailable(detail: &str) -> String {
+    format!(
+        "rustymem memory: unavailable ({detail}). Pinned rules and the index were not loaded. Tell the user and run `rustymem doctor`.\n"
+    )
+}
+
+/// Line added to the index when the daily backup failed.
+pub(crate) fn backup_failed(detail: &str) -> String {
+    format!(
+        "rustymem daily backup failed: {detail}. Tell the user; `rustymem doctor` shows the backup folder.\n"
+    )
+}
+
+/// Prompt for a secret typed at a terminal.
+pub(crate) fn secret_prompt(name: &str) -> String {
+    format!("Secret for {name} (typing is not shown): ")
+}
+
 /// Confirmation of a write.
 pub(crate) fn saved(what: &str, name: &str) -> String {
     format!("{what}: {name}\n")
 }
 
+/// Counts of an import.
+pub(crate) struct ImportCounts {
+    pub added: u32,
+    pub replaced: u32,
+    pub kept: u32,
+    pub skipped: usize,
+}
+
 /// Result of an import.
-pub(crate) fn imported(added: u32, replaced: u32, skipped: usize, dry_run: bool) -> String {
+pub(crate) fn imported(counts: &ImportCounts, dry_run: bool) -> String {
     let prefix = if dry_run {
         "dry run, nothing written: "
     } else {
         ""
     };
-    format!("{prefix}{added} new, {replaced} replaced, {skipped} skipped\n")
+    let mut text = format!(
+        "{prefix}{} new, {} replaced, {} kept, {} skipped\n",
+        counts.added, counts.replaced, counts.kept, counts.skipped
+    );
+    if counts.kept > 0 {
+        text.push_str(KEPT_HINT);
+    }
+    text
 }
 
 /// One skipped import file.
@@ -58,7 +103,12 @@ pub(crate) fn exported(files: u32, dir: &str) -> String {
     format!("exported {files} files to {dir}\n")
 }
 
-/// Installation report of `doctor`, before the settings.
+/// Result of a backup on request.
+pub(crate) fn backed_up(file: &str) -> String {
+    format!("backup written to {file}\n")
+}
+
+/// Installation report of `doctor`, before the index, backups and settings.
 pub(crate) fn doctor(
     environment: &crate::commands::Environment,
     memories: u32,
@@ -72,6 +122,20 @@ pub(crate) fn doctor(
     )
 }
 
+/// Size of the session index against its budget.
+pub(crate) fn index_usage(used: usize, budget: usize) -> String {
+    let percent = used.saturating_mul(100) / budget.max(1);
+    format!("index: {used} of {budget} characters ({percent} %)\n")
+}
+
+/// State of the daily backups in their folder.
+pub(crate) fn backups(dir: &str, count: usize, latest: Option<&str>) -> String {
+    match latest {
+        Some(latest) => format!("daily backups: {count} in {dir}, latest {latest}\n"),
+        None => format!("daily backups: none yet in {dir}\n"),
+    }
+}
+
 /// Text for an error, without secret data.
 pub(crate) fn error(error: &AppError) -> String {
     match error {
@@ -79,12 +143,7 @@ pub(crate) fn error(error: &AppError) -> String {
         AppError::NotFound { entity, name } => {
             format!("{} not found: {name}", entity_name(*entity))
         }
-        AppError::AlreadyExists { entity, name } => {
-            format!(
-                "{} already exists: {name} (add --replace to overwrite)",
-                entity_name(*entity)
-            )
-        }
+        AppError::AlreadyExists { entity, name } => already_exists(*entity, name),
         AppError::SecretStore { detail } => format!("system keychain error: {detail}"),
         AppError::Storage { detail } => format!("database error: {detail}"),
         AppError::Files { detail } => format!("file error: {detail}"),
@@ -110,6 +169,20 @@ pub(crate) fn domain_error(error: &DomainError) -> String {
     )
 }
 
+/// What already exists, with the way out when there is one.
+fn already_exists(entity: Entity, name: &str) -> String {
+    match entity {
+        Entity::Memory => format!("memory already exists: {name} (add --replace to overwrite)"),
+        Entity::Folder => {
+            format!("folder is not empty: {name} (export into a new or empty folder)")
+        }
+        Entity::File => format!("file already exists: {name} (choose a new file name)"),
+        Entity::Topic | Entity::Credential | Entity::Secret => {
+            format!("{} already exists: {name}", entity_name(entity))
+        }
+    }
+}
+
 /// Name of a record kind.
 fn entity_name(entity: Entity) -> &'static str {
     match entity {
@@ -117,6 +190,8 @@ fn entity_name(entity: Entity) -> &'static str {
         Entity::Topic => "topic",
         Entity::Credential => "credential",
         Entity::Secret => "secret",
+        Entity::Folder => "folder",
+        Entity::File => "file",
     }
 }
 
@@ -137,8 +212,11 @@ fn field_name(field: Field) -> &'static str {
         Field::Secret => "secret",
         Field::SearchText => "search words",
         Field::ResultLimit => "limit",
-        Field::SettingKey => "setting (autosave, autosave-threshold, autosave-limit, index-budget)",
+        Field::SettingKey => {
+            "setting (autosave, autosave-threshold, autosave-limit, index-budget, backup-dir, backup-keep)"
+        }
         Field::SettingValue => "setting value",
+        Field::BackupFile => "backup file name",
     }
 }
 
@@ -148,9 +226,15 @@ fn reason(field: Field, reason: Reason) -> String {
         field,
         Field::MemoryName | Field::TopicName | Field::CredentialName
     );
+    let unit = if matches!(field, Field::Body | Field::Secret) {
+        "bytes"
+    } else {
+        "characters"
+    };
     match reason {
         Reason::Empty => "it is empty".to_owned(),
-        Reason::TooLong { max } => format!("longer than {max}"),
+        Reason::TooLong { max } => format!("longer than {max} {unit}"),
+        Reason::TooMany { max } => format!("more than {max} words"),
         Reason::BadCharacter if is_name => {
             "use lowercase letters, digits, '-', '_' and '.', starting with a letter or digit"
                 .to_owned()
@@ -158,6 +242,7 @@ fn reason(field: Field, reason: Reason) -> String {
         Reason::BadCharacter => "it has a character that is not allowed".to_owned(),
         Reason::MultiLine => "it must be a single line".to_owned(),
         Reason::OutOfRange { min, max } => format!("it must be from {min} to {max}"),
+        Reason::NotAbsolute => "it must be an absolute folder path, or off".to_owned(),
         Reason::Unknown => "unknown value".to_owned(),
     }
 }

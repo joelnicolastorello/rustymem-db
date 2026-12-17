@@ -21,6 +21,7 @@ pub enum Field {
     ResultLimit,
     SettingKey,
     SettingValue,
+    BackupFile,
 }
 
 /// Why a value was rejected.
@@ -28,9 +29,11 @@ pub enum Field {
 pub enum Reason {
     Empty,
     TooLong { max: usize },
+    TooMany { max: usize },
     BadCharacter,
     MultiLine,
     OutOfRange { min: u32, max: u32 },
+    NotAbsolute,
     Unknown,
 }
 

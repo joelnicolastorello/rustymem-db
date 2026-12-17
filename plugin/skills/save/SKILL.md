@@ -10,8 +10,11 @@ The session index (pinned rules and topics) is already in context. Fetch details
 - `rustymem find <words>`: best five hits as one-line summaries; `-t <topic>`, `-n <count>`.
 - `rustymem show <name>...`: whole memories, several in one call.
 - `rustymem topics show <topic>`: everything in a topic.
-- `rustymem cred show <name>`: credential metadata. `--reveal` prints only the secret; use it inline,
-  for example `sshpass -p "$(rustymem cred show <name> --reveal)" ssh user@host`, and never repeat it in the chat.
+- `rustymem cred show <name>`: credential metadata. `--reveal` prints only the secret; pass it inline
+  through an environment variable or standard input, never as a command argument (other processes
+  can read arguments), and never repeat it in the chat:
+  `SSHPASS="$(rustymem cred show <name> --reveal)" sshpass -e ssh user@host`,
+  `PGPASSWORD="$(rustymem cred show <name> --reveal)" psql -h host -U user db`.
 
 ## What to save
 
@@ -33,7 +36,8 @@ The session index (pinned rules and topics) is already in context. Fetch details
    - Body: short, with absolute dates. Feedback and project memories add `Why:` and `How to apply:` lines.
    - `--pin` only for rules every session must know; keep pinned memories few.
 3. Credentials: `printf '%s' "$SECRET" | rustymem cred add <name> -t <topic> -k ssh --host <host> --port <port> -u <user> --note "<what>" --secret-stdin`.
-   The secret goes to the system keychain, never into a memory body.
+   The secret goes to the system keychain, never into a memory body. Reading a credential is not a
+   save; only `add`, `append`, `edit`, `cred add` and `import` count for the autosave reminder.
 4. A wrong or outdated memory is fixed with `edit`, or archived with `rustymem rm <name>`
    (`rustymem restore <name>` brings it back).
 5. Answer with one line naming what you saved, or nothing when nothing qualified.

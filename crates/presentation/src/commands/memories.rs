@@ -109,7 +109,7 @@ pub(super) fn edit(services: &Services<'_>, args: &EditArgs) -> Result<String, A
 
 /// `append`: a paragraph at the end of a memory.
 pub(super) fn append(services: &Services<'_>, name: &str, text: &str) -> Result<String, AppError> {
-    let memory = AppendMemory::new(services.memories, services.clock)
+    let memory = AppendMemory::new(services.memories, services.work, services.clock)
         .execute(name, &text_or_stdin(text)?)?;
     Ok(messages::saved("appended", memory.name.as_str()))
 }
@@ -121,7 +121,8 @@ pub(super) fn remove(services: &Services<'_>, name: &str, purge: bool) -> Result
     } else {
         StatusChange::Archive
     };
-    ChangeMemoryStatus::new(services.memories, services.clock).execute(name, change)?;
+    ChangeMemoryStatus::new(services.memories, services.work, services.clock)
+        .execute(name, change)?;
     Ok(messages::saved(
         if purge { "purged" } else { "archived" },
         name,
@@ -130,7 +131,7 @@ pub(super) fn remove(services: &Services<'_>, name: &str, purge: bool) -> Result
 
 /// `restore`: back to active.
 pub(super) fn restore(services: &Services<'_>, name: &str) -> Result<String, AppError> {
-    ChangeMemoryStatus::new(services.memories, services.clock)
+    ChangeMemoryStatus::new(services.memories, services.work, services.clock)
         .execute(name, StatusChange::Restore)?;
     Ok(messages::saved("restored", name))
 }

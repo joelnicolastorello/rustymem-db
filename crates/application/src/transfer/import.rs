@@ -18,6 +18,7 @@ pub struct ImportInput {
     pub dir: PathBuf,
     pub map: Option<PathBuf>,
     pub default_topic: String,
+    pub replace: bool,
     pub dry_run: bool,
 }
 
@@ -33,10 +34,12 @@ pub struct Skipped {
 pub struct ImportReport {
     pub added: u32,
     pub replaced: u32,
+    pub kept: u32,
     pub skipped: Vec<Skipped>,
 }
 
-/// Validates every file and stores the valid ones in one transaction; re-importing replaces.
+/// Validates every file and stores the valid ones in one transaction; a memory that is already
+/// stored is kept unless the input asks to replace it.
 pub struct ImportMemories<'a> {
     source: &'a dyn MemorySource,
     memories: &'a dyn MemoryRepository,
@@ -89,32 +92,39 @@ impl<'a> ImportMemories<'a> {
         }
         if input.dry_run {
             for memory in &valid {
-                count(&mut report, self.memories.find(&memory.name)?.is_some());
+                let stored = self.memories.find(&memory.name)?.is_some();
+                tally(&mut report, stored, input.replace);
             }
             return Ok(report);
         }
         self.work
-            .run(&mut || self.store_all(&valid, now, &mut report))?;
+            .run(&mut || self.store_all(&valid, input.replace, now, &mut report))?;
         Ok(report)
     }
 
-    // Inserts new memories and replaces existing ones, keeping their creation time.
+    // Inserts new memories; stored ones are replaced, keeping their creation time, or kept.
     fn store_all(
         &self,
         valid: &[Memory],
+        replace: bool,
         now: Timestamp,
         report: &mut ImportReport,
     ) -> Result<(), AppError> {
         for memory in valid {
-            self.topics.ensure(&memory.topic, now)?;
-            if let Some(existing) = self.memories.find(&memory.name)? {
-                let mut replacement = memory.clone();
-                replacement.created = existing.created;
-                self.memories.update(&replacement)?;
-                count(report, true);
-            } else {
-                self.memories.insert(memory)?;
-                count(report, false);
+            let existing = self.memories.find(&memory.name)?;
+            tally(report, existing.is_some(), replace);
+            match existing {
+                None => {
+                    self.topics.ensure(&memory.topic, now)?;
+                    self.memories.insert(memory)?;
+                }
+                Some(stored) if replace => {
+                    let mut replacement = memory.clone();
+                    replacement.created = stored.created;
+                    self.topics.ensure(&memory.topic, now)?;
+                    self.memories.update(&replacement)?;
+                }
+                Some(_) => {}
             }
         }
         Ok(())
@@ -122,11 +132,11 @@ impl<'a> ImportMemories<'a> {
 }
 
 /// Adds one memory to the right counter.
-fn count(report: &mut ImportReport, existed: bool) {
-    if existed {
-        report.replaced += 1;
-    } else {
-        report.added += 1;
+fn tally(report: &mut ImportReport, stored: bool, replace: bool) {
+    match (stored, replace) {
+        (false, _) => report.added += 1,
+        (true, true) => report.replaced += 1,
+        (true, false) => report.kept += 1,
     }
 }
 

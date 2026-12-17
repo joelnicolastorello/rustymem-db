@@ -20,7 +20,13 @@ impl SearchText {
         if terms.is_empty() {
             return Err(DomainError::new(Field::SearchText, Reason::Empty));
         }
-        if terms.len() > MAX_TERMS || terms.iter().any(|term| term.chars().count() > TERM_MAX) {
+        if terms.len() > MAX_TERMS {
+            return Err(DomainError::new(
+                Field::SearchText,
+                Reason::TooMany { max: MAX_TERMS },
+            ));
+        }
+        if terms.iter().any(|term| term.chars().count() > TERM_MAX) {
             return Err(DomainError::new(
                 Field::SearchText,
                 Reason::TooLong { max: TERM_MAX },
@@ -72,6 +78,11 @@ mod tests {
         );
         assert_eq!(SearchText::new("   ").unwrap_err().reason, Reason::Empty);
         assert!(SearchText::new(&"x".repeat(65)).is_err());
+        let many = vec!["word"; 17].join(" ");
+        assert_eq!(
+            SearchText::new(&many).unwrap_err().reason,
+            Reason::TooMany { max: 16 }
+        );
         assert!(ResultLimit::new(0).is_err());
         assert_eq!(ResultLimit::default().get(), 5);
     }

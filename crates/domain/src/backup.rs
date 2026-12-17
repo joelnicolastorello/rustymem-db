@@ -1,0 +1,182 @@
+//! Automatic daily backups: where they go, how many stay and how they are named.
+
+use std::path::Path;
+
+use crate::error::{DomainError, Field, Reason, parse_in_range};
+use crate::text::check_line;
+use crate::time::Timestamp;
+
+const FOLDER_MAX: usize = 1024;
+const NAME_PREFIX: &str = "memory-";
+const NAME_SUFFIX: &str = ".db";
+
+/// Folder for automatic daily backups, or none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackupDir {
+    Off,
+    Folder(String),
+}
+
+impl BackupDir {
+    /// Parses `off` or an absolute folder path.
+    pub fn parse(raw: &str) -> Result<Self, DomainError> {
+        let trimmed = raw.trim();
+        if trimmed == "off" {
+            return Ok(Self::Off);
+        }
+        check_line(trimmed, Field::SettingValue, FOLDER_MAX)?;
+        if !Path::new(trimmed).is_absolute() {
+            return Err(DomainError::new(Field::SettingValue, Reason::NotAbsolute));
+        }
+        Ok(Self::Folder(trimmed.to_owned()))
+    }
+
+    /// The setting text: `off` or the folder.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Off => "off",
+            Self::Folder(folder) => folder,
+        }
+    }
+}
+
+/// How many daily backups stay in the folder, from 1 to 365.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackupKeep(u32);
+
+impl BackupKeep {
+    /// Parses and checks the number of backups to keep.
+    pub fn parse(raw: &str) -> Result<Self, DomainError> {
+        parse_in_range(raw, Field::SettingValue, 1, 365).map(Self)
+    }
+
+    /// The number of backups.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+/// Where daily backups go and how many stay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupPolicy {
+    pub dir: BackupDir,
+    pub keep: BackupKeep,
+}
+
+impl Default for BackupPolicy {
+    // Off until a folder is chosen; thirty backups once it is.
+    fn default() -> Self {
+        Self {
+            dir: BackupDir::Off,
+            keep: BackupKeep(30),
+        }
+    }
+}
+
+/// File name of one automatic backup, `memory-YYYY-MM-DD.db`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DailyBackupName(String);
+
+impl DailyBackupName {
+    /// The name of the backup for the day of a moment, in UTC.
+    #[must_use]
+    pub fn of_day(moment: Timestamp) -> Self {
+        Self(format!("{NAME_PREFIX}{}{NAME_SUFFIX}", moment.civil_date()))
+    }
+
+    /// Accepts only names that `of_day` writes, so no other file is ever taken for a backup.
+    pub fn parse(value: &str) -> Result<Self, DomainError> {
+        let date = value
+            .strip_prefix(NAME_PREFIX)
+            .and_then(|rest| rest.strip_suffix(NAME_SUFFIX));
+        if date.is_some_and(is_date) {
+            Ok(Self(value.to_owned()))
+        } else {
+            Err(DomainError::new(Field::BackupFile, Reason::BadCharacter))
+        }
+    }
+
+    /// The file name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Whether a text has the shape `YYYY-MM-DD`.
+fn is_date(text: &str) -> bool {
+    text.len() == 10
+        && text.char_indices().all(|(index, c)| {
+            if index == 4 || index == 7 {
+                c == '-'
+            } else {
+                c.is_ascii_digit()
+            }
+        })
+}
+
+/// The oldest backups beyond the number to keep, oldest first.
+#[must_use]
+pub fn expired_backups(mut names: Vec<DailyBackupName>, keep: BackupKeep) -> Vec<DailyBackupName> {
+    names.sort();
+    names.dedup();
+    let keep = usize::try_from(keep.get()).unwrap_or(usize::MAX);
+    names.truncate(names.len().saturating_sub(keep));
+    names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name(text: &str) -> DailyBackupName {
+        DailyBackupName::parse(text).unwrap()
+    }
+
+    #[test]
+    fn folders_must_be_absolute_or_off() {
+        assert_eq!(BackupDir::parse(" off ").unwrap(), BackupDir::Off);
+        assert_eq!(
+            BackupDir::parse("/tmp/backups").unwrap().as_str(),
+            "/tmp/backups"
+        );
+        assert_eq!(
+            BackupDir::parse("backups").unwrap_err().reason,
+            Reason::NotAbsolute
+        );
+        assert!(BackupKeep::parse("0").is_err());
+    }
+
+    #[test]
+    fn only_daily_names_are_backups() {
+        let day = DailyBackupName::of_day(Timestamp::from_unix_seconds(1_797_379_200));
+        assert_eq!(day.as_str(), "memory-2026-12-16.db");
+        assert_eq!(name("memory-2026-12-16.db"), day);
+        for other in [
+            "memory.db",
+            "memory-latest.db",
+            "memory-2026-12-16.db.bak",
+            "../memory-2026-12-16.db",
+            "notes-2026-12-16.db",
+        ] {
+            assert!(DailyBackupName::parse(other).is_err(), "{other}");
+        }
+    }
+
+    #[test]
+    fn the_newest_backups_stay() {
+        let names = vec![
+            name("memory-2026-12-16.db"),
+            name("memory-2026-12-14.db"),
+            name("memory-2026-12-15.db"),
+        ];
+        let keep = BackupKeep::parse("2").unwrap();
+        assert_eq!(
+            expired_backups(names.clone(), keep),
+            vec![name("memory-2026-12-14.db")]
+        );
+        assert_eq!(expired_backups(names, BackupKeep::parse("5").unwrap()), []);
+    }
+}

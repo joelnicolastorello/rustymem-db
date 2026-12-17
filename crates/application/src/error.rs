@@ -10,6 +10,8 @@ pub enum Entity {
     Topic,
     Credential,
     Secret,
+    Folder,
+    File,
 }
 
 /// Expected failures of the use cases; each variant is an error code.

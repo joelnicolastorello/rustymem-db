@@ -5,16 +5,36 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use rustymem_application::{AppError, TranscriptDelta, TranscriptReader};
+use rustymem_domain::Activity;
 use serde_json::Value;
 
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
-const WRITE_VERBS: [&str; 5] = ["add", "append", "edit", "import", "cred"];
 
-/// Counts tool calls and `rustymem` writes in new transcript lines.
-pub struct JsonlTranscripts;
+/// Feeds the tool calls of new transcript lines, with their shell commands, to the domain count.
+pub struct JsonlTranscripts {
+    max_read: u64,
+}
+
+impl JsonlTranscripts {
+    /// Reads at most 16 MiB per call.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            max_read: MAX_READ_BYTES,
+        }
+    }
+}
+
+impl Default for JsonlTranscripts {
+    // Same as `new`.
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl TranscriptReader for JsonlTranscripts {
-    // Reads complete lines after the offset, at most 16 MiB per call; a shorter file starts over.
+    // Reads complete lines after the offset; a shorter file starts over, and one line longer than
+    // the read limit is skipped instead of being read again at every stop.
     fn read_since(&self, path: &Path, offset: u64) -> Result<TranscriptDelta, AppError> {
         let failure = |error: std::io::Error| AppError::Files {
             detail: error.to_string(),
@@ -24,59 +44,46 @@ impl TranscriptReader for JsonlTranscripts {
         let start = if offset > length { 0 } else { offset };
         file.seek(SeekFrom::Start(start)).map_err(failure)?;
         let mut buffer = Vec::new();
-        file.take(MAX_READ_BYTES)
+        file.take(self.max_read)
             .read_to_end(&mut buffer)
             .map_err(failure)?;
+        let read = u64::try_from(buffer.len()).unwrap_or(u64::MAX);
         let complete = buffer
             .iter()
             .rposition(|byte| *byte == b'\n')
             .map_or(0, |end| end + 1);
-        let consumed = u64::try_from(complete).map_err(|_| AppError::Files {
-            detail: "transcript chunk too large".to_owned(),
-        })?;
-        let mut delta = TranscriptDelta {
-            next_offset: start + consumed,
-            ..TranscriptDelta::default()
+        let complete_bytes = u64::try_from(complete).unwrap_or(u64::MAX);
+        let consumed = if complete == 0 && read >= self.max_read {
+            read
+        } else {
+            complete_bytes
         };
-        let lines = buffer.get(..complete).unwrap_or_default();
-        for line in lines.split(|byte| *byte == b'\n') {
-            count_line(line, &mut delta);
-        }
-        Ok(delta)
+        let activity = buffer
+            .get(..complete)
+            .unwrap_or_default()
+            .split(|byte| *byte == b'\n')
+            .fold(Activity::default(), count_line);
+        Ok(TranscriptDelta {
+            activity,
+            next_offset: start.saturating_add(consumed),
+        })
     }
 }
 
 /// Adds the tool calls of one line; lines that are not assistant messages are ignored.
-fn count_line(line: &[u8], delta: &mut TranscriptDelta) {
+fn count_line(activity: Activity, line: &[u8]) -> Activity {
     let Ok(value) = serde_json::from_slice::<Value>(line) else {
-        return;
+        return activity;
     };
     let Some(content) = value.pointer("/message/content").and_then(Value::as_array) else {
-        return;
+        return activity;
     };
-    for item in content.iter().filter(|item| item["type"] == "tool_use") {
-        delta.tool_calls = delta.tool_calls.saturating_add(1);
-        let command = item
-            .pointer("/input/command")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if is_memory_write(command) {
-            delta.memory_writes = delta.memory_writes.saturating_add(1);
-        }
-    }
-}
-
-/// Whether a shell command runs a writing `rustymem` subcommand.
-fn is_memory_write(command: &str) -> bool {
-    let words: Vec<&str> = command
-        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '`'))
-        .filter(|word| !word.is_empty())
-        .collect();
-    words.windows(2).any(|pair| {
-        let program = pair[0].rsplit(['/', '\\']).next().unwrap_or_default();
-        let is_tool = program == "rustymem" || program == "rustymem.exe";
-        is_tool && WRITE_VERBS.contains(&pair[1])
-    })
+    content
+        .iter()
+        .filter(|item| item["type"] == "tool_use")
+        .fold(activity, |sum, item| {
+            sum.with_call(item.pointer("/input/command").and_then(Value::as_str))
+        })
 }
 
 #[cfg(test)]
@@ -85,29 +92,38 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn detects_writing_commands_only() {
-        assert!(is_memory_write("rustymem add x -t y"));
-        assert!(is_memory_write(
-            "cd /tmp && ~/.local/bin/rustymem append x 'more'"
-        ));
-        assert!(!is_memory_write("rustymem find ssh"));
-        assert!(!is_memory_write("echo rustymem"));
-    }
+    const CALL: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}"#;
+    const SAVE: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"rustymem add a"}}]}}"#;
 
     #[test]
     fn counts_complete_lines_and_resumes_from_the_offset() {
         let mut file = tempfile::NamedTempFile::new().unwrap();
-        let call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}"#;
-        let save = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"rustymem add a"}}]}}"#;
-        writeln!(file, "{call}\n{{\"type\":\"user\"}}\n{save}").unwrap();
-        write!(file, "{call}").unwrap();
-        let first = JsonlTranscripts.read_since(file.path(), 0).unwrap();
-        assert_eq!((first.tool_calls, first.memory_writes), (2, 1));
+        writeln!(file, "{CALL}\n{{\"type\":\"user\"}}\n{SAVE}").unwrap();
+        write!(file, "{CALL}").unwrap();
+        let reader = JsonlTranscripts::new();
+        let first = reader.read_since(file.path(), 0).unwrap();
+        assert_eq!(first.activity.calls(), 2);
+        assert_eq!(first.activity.calls_after_save(), Some(0));
         writeln!(file).unwrap();
-        let second = JsonlTranscripts
-            .read_since(file.path(), first.next_offset)
-            .unwrap();
-        assert_eq!((second.tool_calls, second.memory_writes), (1, 0));
+        let second = reader.read_since(file.path(), first.next_offset).unwrap();
+        assert_eq!(second.activity.calls(), 1);
+        assert_eq!(second.activity.calls_after_save(), None);
+    }
+
+    #[test]
+    fn a_line_longer_than_the_limit_is_skipped() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        writeln!(file, "{}\n{CALL}", "x".repeat(300)).unwrap();
+        let reader = JsonlTranscripts { max_read: 200 };
+        let first = reader.read_since(file.path(), 0).unwrap();
+        assert_eq!((first.activity.calls(), first.next_offset), (0, 200));
+        let mut offset = first.next_offset;
+        let mut calls = 0;
+        for _ in 0..3 {
+            let delta = reader.read_since(file.path(), offset).unwrap();
+            calls += delta.activity.calls();
+            offset = delta.next_offset;
+        }
+        assert_eq!(calls, 1);
     }
 }

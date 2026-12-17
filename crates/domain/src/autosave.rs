@@ -3,6 +3,8 @@
 use crate::error::{DomainError, Field, Reason, parse_in_range};
 
 const SESSION_ID_MAX: usize = 128;
+const PROGRAM_NAMES: [&str; 2] = ["rustymem", "rustymem.exe"];
+const SEGMENT_BREAKS: [char; 7] = ['\n', ';', '&', '|', '(', ')', '`'];
 
 /// Whether autosave reminders are given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +120,90 @@ impl SessionId {
     }
 }
 
+/// Tool calls of a stretch of transcript, as the autosave policy counts them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Activity {
+    calls: u32,
+    calls_after_save: Option<u32>,
+}
+
+impl Activity {
+    /// Adds one tool call; `command` is its shell command, when it has one.
+    #[must_use]
+    pub fn with_call(self, command: Option<&str>) -> Self {
+        let calls_after_save = if command.is_some_and(is_memory_save) {
+            Some(0)
+        } else {
+            self.calls_after_save.map(|after| after.saturating_add(1))
+        };
+        Self {
+            calls: self.calls.saturating_add(1),
+            calls_after_save,
+        }
+    }
+
+    /// Every tool call of the stretch.
+    #[must_use]
+    pub const fn calls(self) -> u32 {
+        self.calls
+    }
+
+    /// Tool calls after the last memory save of the stretch; `None` when nothing was saved.
+    #[must_use]
+    pub const fn calls_after_save(self) -> Option<u32> {
+        self.calls_after_save
+    }
+}
+
+/// Whether a shell command runs `rustymem` with a subcommand that saves knowledge.
+fn is_memory_save(command: &str) -> bool {
+    command.split(SEGMENT_BREAKS).any(segment_saves)
+}
+
+/// Whether one simple command is `rustymem` saving: `add`, `append`, `edit`, `cred add`, or
+/// `import` without `--dry-run`; reads, removals and settings do not count.
+fn segment_saves(segment: &str) -> bool {
+    let words: Vec<&str> = segment
+        .split_whitespace()
+        .map(|word| word.trim_matches(['"', '\'']))
+        .filter(|word| !word.is_empty())
+        .skip_while(|word| is_assignment(word))
+        .collect();
+    let Some((program, arguments)) = words.split_first() else {
+        return false;
+    };
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    if !PROGRAM_NAMES.contains(&name) {
+        return false;
+    }
+    let rest = skip_global_options(arguments);
+    match rest.split_first() {
+        Some((&("add" | "append" | "edit"), _)) => true,
+        Some((&"import", options)) => !options.contains(&"--dry-run"),
+        Some((&"cred", options)) => options.first() == Some(&"add"),
+        _ => false,
+    }
+}
+
+/// Drops `--json` and `--db FILE` from the front of the arguments.
+fn skip_global_options<'a, 'b>(mut arguments: &'b [&'a str]) -> &'b [&'a str] {
+    loop {
+        arguments = match arguments {
+            [first, rest @ ..] if *first == "--json" || first.starts_with("--db=") => rest,
+            [first, _, rest @ ..] if *first == "--db" => rest,
+            _ => return arguments,
+        };
+    }
+}
+
+/// Whether a word is an environment assignment such as `NAME=value`.
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
 /// Activity of one session since its last save or reminder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SessionProgress {
@@ -126,13 +212,12 @@ pub struct SessionProgress {
 }
 
 impl SessionProgress {
-    /// Adds the tool calls read from the transcript; a memory write restarts the count.
+    /// Adds the tool calls read from the transcript; after a save only later calls count.
     #[must_use]
-    pub const fn record(self, tool_calls: u32, saved: bool) -> Self {
-        let calls_since_save = if saved {
-            0
-        } else {
-            self.calls_since_save.saturating_add(tool_calls)
+    pub const fn record(self, activity: Activity) -> Self {
+        let calls_since_save = match activity.calls_after_save {
+            Some(after) => after,
+            None => self.calls_since_save.saturating_add(activity.calls),
         };
         Self {
             calls_since_save,
@@ -191,6 +276,12 @@ mod tests {
         }
     }
 
+    fn activity(commands: &[&str]) -> Activity {
+        commands.iter().fold(Activity::default(), |sum, command| {
+            sum.with_call(Some(command))
+        })
+    }
+
     #[test]
     fn reminds_only_when_busy_fresh_enabled_and_below_limit() {
         let policy = AutosavePolicy::default();
@@ -221,10 +312,45 @@ mod tests {
     }
 
     #[test]
-    fn saving_and_reminding_restart_the_count() {
-        assert_eq!(progress(10, 0).record(5, false), progress(15, 0));
-        assert_eq!(progress(10, 0).record(5, true), progress(0, 0));
+    fn only_calls_after_the_last_save_count() {
+        let busy = activity(&["ls", "ls", "ls"]);
+        assert_eq!(progress(10, 0).record(busy), progress(13, 0));
+        let early_save = activity(&["rustymem add x -t y -d z", "ls", "ls"]);
+        assert_eq!(progress(10, 0).record(early_save), progress(2, 0));
+        let late_save = activity(&["ls", "rustymem append x more"]);
+        assert_eq!(progress(10, 1).record(late_save), progress(0, 1));
         assert_eq!(progress(30, 1).reminded(), progress(0, 2));
+    }
+
+    #[test]
+    fn writes_count_as_saves() {
+        for command in [
+            "rustymem add x -t y -d z",
+            "cd /tmp && ~/.local/bin/rustymem append x 'more'",
+            "printf '%s' \"$S\" | rustymem cred add box --secret-stdin",
+            "RUSTYMEM_DB=/tmp/x.db rustymem --json edit x -d y",
+            "rustymem --db /tmp/x.db import ./memory",
+            "\"${CLAUDE_PLUGIN_ROOT}/bin/rustymem\" add x -t y -d z",
+            "rustymem add x -t t -d d -b - <<'EOF'\nbody\nEOF",
+        ] {
+            assert!(is_memory_save(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn reads_and_other_programs_do_not_count() {
+        for command in [
+            "rustymem find ssh",
+            "echo rustymem add x",
+            "sshpass -p \"$(rustymem cred show wsus --reveal)\" ssh root@10.0.0.1",
+            "SSHPASS=\"$(rustymem cred show wsus --reveal)\" sshpass -e ssh root@h",
+            "rustymem cred list",
+            "rustymem import ./memory --dry-run",
+            "rustymem rm old-note",
+            "rustymem",
+        ] {
+            assert!(!is_memory_save(command), "{command}");
+        }
     }
 
     #[test]

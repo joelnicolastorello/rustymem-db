@@ -1,6 +1,7 @@
 //! User settings with their defaults.
 
 use crate::autosave::{AutosaveMode, AutosavePolicy, ReminderLimit, ReminderThreshold};
+use crate::backup::{BackupDir, BackupKeep, BackupPolicy};
 use crate::error::{DomainError, Field, Reason, parse_in_range};
 
 /// Name of a setting.
@@ -10,15 +11,19 @@ pub enum SettingKey {
     AutosaveThreshold,
     AutosaveLimit,
     IndexBudget,
+    BackupDir,
+    BackupKeep,
 }
 
 impl SettingKey {
     /// Every setting, in display order.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::Autosave,
         Self::AutosaveThreshold,
         Self::AutosaveLimit,
         Self::IndexBudget,
+        Self::BackupDir,
+        Self::BackupKeep,
     ];
 
     /// Parses a setting name.
@@ -37,11 +42,13 @@ impl SettingKey {
             Self::AutosaveThreshold => "autosave-threshold",
             Self::AutosaveLimit => "autosave-limit",
             Self::IndexBudget => "index-budget",
+            Self::BackupDir => "backup-dir",
+            Self::BackupKeep => "backup-keep",
         }
     }
 }
 
-/// Most characters printed at session start, from 500 to 9000.
+/// Most characters printed at session start, from 500 to 9000; pinned memories always show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IndexBudget(u32);
 
@@ -59,18 +66,20 @@ impl IndexBudget {
 }
 
 /// Every setting with its current value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub autosave: AutosavePolicy,
     pub index_budget: IndexBudget,
+    pub backup: BackupPolicy,
 }
 
 impl Default for Settings {
-    // Autosave on and a 3000-character index, about 800 tokens.
+    // Autosave on, a 3000-character index (about 800 tokens) and no automatic backups.
     fn default() -> Self {
         Self {
             autosave: AutosavePolicy::default(),
             index_budget: IndexBudget(3000),
+            backup: BackupPolicy::default(),
         }
     }
 }
@@ -78,7 +87,7 @@ impl Default for Settings {
 impl Settings {
     /// Returns a copy with one setting changed from its text form.
     pub fn with(&self, key: SettingKey, raw: &str) -> Result<Self, DomainError> {
-        let mut changed = *self;
+        let mut changed = self.clone();
         match key {
             SettingKey::Autosave => changed.autosave.mode = AutosaveMode::parse(raw)?,
             SettingKey::AutosaveThreshold => {
@@ -86,6 +95,8 @@ impl Settings {
             }
             SettingKey::AutosaveLimit => changed.autosave.limit = ReminderLimit::parse(raw)?,
             SettingKey::IndexBudget => changed.index_budget = IndexBudget::parse(raw)?,
+            SettingKey::BackupDir => changed.backup.dir = BackupDir::parse(raw)?,
+            SettingKey::BackupKeep => changed.backup.keep = BackupKeep::parse(raw)?,
         }
         Ok(changed)
     }
@@ -98,6 +109,8 @@ impl Settings {
             SettingKey::AutosaveThreshold => self.autosave.threshold.get().to_string(),
             SettingKey::AutosaveLimit => self.autosave.limit.get().to_string(),
             SettingKey::IndexBudget => self.index_budget.get().to_string(),
+            SettingKey::BackupDir => self.backup.dir.as_str().to_owned(),
+            SettingKey::BackupKeep => self.backup.keep.get().to_string(),
         }
     }
 }
@@ -118,6 +131,11 @@ mod tests {
             assert_eq!(settings.with(key, &value).unwrap(), settings);
         }
         assert!(settings.with(SettingKey::IndexBudget, "10").is_err());
+        assert!(
+            settings
+                .with(SettingKey::BackupDir, "relative/dir")
+                .is_err()
+        );
         assert!(SettingKey::parse("colour").is_err());
     }
 }

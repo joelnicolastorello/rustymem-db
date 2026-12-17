@@ -1,6 +1,7 @@
 //! Domain of rustymem-db: values that only exist valid and the rules that decide with them.
 
 mod autosave;
+mod backup;
 mod credential;
 mod error;
 mod memory;
@@ -10,9 +11,10 @@ mod text;
 mod time;
 
 pub use autosave::{
-    AutosaveDecision, AutosaveMode, AutosavePolicy, ReminderLimit, ReminderThreshold, SessionId,
-    SessionProgress, StopState,
+    Activity, AutosaveDecision, AutosaveMode, AutosavePolicy, ReminderLimit, ReminderThreshold,
+    SessionId, SessionProgress, StopState,
 };
+pub use backup::{BackupDir, BackupKeep, BackupPolicy, DailyBackupName, expired_backups};
 pub use credential::{
     Credential, CredentialKind, CredentialName, Host, Port, SecretState, SecretValue, Username,
 };

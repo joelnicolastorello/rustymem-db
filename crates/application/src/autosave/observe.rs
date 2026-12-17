@@ -49,9 +49,7 @@ impl<'a> ObserveStop<'a> {
         let delta = self
             .transcripts
             .read_since(&input.transcript, state.offset)?;
-        let mut progress = state
-            .progress
-            .record(delta.tool_calls, delta.memory_writes > 0);
+        let mut progress = state.progress.record(delta.activity);
         let decision = policy.decide(progress, input.stop);
         if decision == AutosaveDecision::Remind {
             progress = progress.reminded();
@@ -70,7 +68,7 @@ mod tests {
     use std::cell::RefCell;
     use std::path::Path;
 
-    use rustymem_domain::{SessionProgress, SettingKey, Settings, Timestamp};
+    use rustymem_domain::{Activity, SessionProgress, SettingKey, Settings, Timestamp};
 
     use super::*;
     use crate::views::TranscriptDelta;
@@ -114,6 +112,12 @@ mod tests {
         }
     }
 
+    fn calls(commands: &[&str]) -> Activity {
+        commands.iter().fold(Activity::default(), |sum, command| {
+            sum.with_call(Some(command))
+        })
+    }
+
     fn run(fakes: &Fakes) -> AutosaveDecision {
         let input = StopInput {
             session_id: "s-1".to_owned(),
@@ -130,8 +134,7 @@ mod tests {
         let fakes = Fakes {
             state: RefCell::new(SessionState::default()),
             delta: TranscriptDelta {
-                tool_calls: 30,
-                memory_writes: 0,
+                activity: calls(&["ls"; 30]),
                 next_offset: 900,
             },
         };
@@ -152,8 +155,7 @@ mod tests {
         let fakes = Fakes {
             state: RefCell::new(SessionState::default()),
             delta: TranscriptDelta {
-                tool_calls: 30,
-                memory_writes: 1,
+                activity: calls(&["rustymem add x -t y -d z", "ls"]),
                 next_offset: 10,
             },
         };

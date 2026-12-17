@@ -7,6 +7,7 @@ use rustymem_domain::{
 
 use crate::error::AppError;
 use crate::ports::{Clock, CredentialRepository, SecretVault, TopicRepository, UnitOfWork};
+use crate::transaction::in_transaction;
 
 const DEFAULT_TOPIC: &str = "credentials";
 
@@ -51,26 +52,29 @@ impl<'a> SaveCredential<'a> {
         }
     }
 
-    /// Merges the input into the stored credential, keeps the secret and saves both.
+    /// Merges the input into the stored credential and saves it in one transaction; the secret
+    /// goes to the keychain last, so a keychain failure leaves the database unchanged.
     pub fn execute(&self, input: &SaveCredentialInput) -> Result<Credential, AppError> {
         let name = CredentialName::new(&input.name)?;
+        let secret = input.secret.as_deref().map(SecretValue::new).transpose()?;
         let now = self.clock.now();
-        let mut credential = match self.credentials.find(&name)? {
-            Some(existing) => existing,
-            None => blank(name, now)?,
-        };
-        merge(&mut credential, input)?;
-        if let Some(raw) = &input.secret {
-            self.secrets
-                .store(&credential.name, &SecretValue::new(raw)?)?;
-            credential.secret = SecretState::Stored;
-        }
-        credential.updated = now;
-        self.work.run(&mut || {
+        in_transaction(self.work, || {
+            let mut credential = match self.credentials.find(&name)? {
+                Some(existing) => existing,
+                None => blank(name.clone(), now)?,
+            };
+            merge(&mut credential, input)?;
+            if secret.is_some() {
+                credential.secret = SecretState::Stored;
+            }
+            credential.updated = now;
             self.topics.ensure(&credential.topic, now)?;
-            self.credentials.upsert(&credential)
-        })?;
-        Ok(credential)
+            self.credentials.upsert(&credential)?;
+            if let Some(secret) = &secret {
+                self.secrets.store(&credential.name, secret)?;
+            }
+            Ok(credential)
+        })
     }
 }
 

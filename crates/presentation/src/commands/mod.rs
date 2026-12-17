@@ -8,12 +8,12 @@ use std::io::{IsTerminal, Read, Write};
 use std::process::ExitCode;
 
 use rustymem_application::{
-    AppError, Clock, CredentialRepository, ListInput, MemoryRepository, MemorySink, MemorySource,
-    SearchIndex, SecretVault, SessionRepository, SettingsRepository, TopicRepository,
-    TranscriptReader, UnitOfWork,
+    AppError, BackupFolder, Clock, CredentialRepository, DatabaseBackup, ListInput,
+    MemoryRepository, MemorySink, MemorySource, SearchIndex, SecretVault, SessionRepository,
+    SettingsRepository, TopicRepository, TranscriptReader, UnitOfWork,
 };
 
-use crate::cli::{Cli, Command};
+use crate::cli::{Cli, Command, HookEvent};
 use crate::{hooks, messages};
 
 const MAX_STDIN_BYTES: u64 = 1024 * 1024;
@@ -30,6 +30,8 @@ pub struct Services<'a> {
     pub transcripts: &'a dyn TranscriptReader,
     pub source: &'a dyn MemorySource,
     pub sink: &'a dyn MemorySink,
+    pub database: &'a dyn DatabaseBackup,
+    pub backups: &'a dyn BackupFolder,
     pub work: &'a dyn UnitOfWork,
     pub clock: &'a dyn Clock,
 }
@@ -55,13 +57,17 @@ pub fn run(cli: &Cli, services: &Services<'_>, environment: &Environment) -> Exi
     }
 }
 
-/// Reports a failure to open the database; for hooks it stays silent and exits with 0.
+/// Reports a failure to open the database; hooks exit with 0, and the session start hook also
+/// tells the assistant that memory is missing.
 pub fn fail_startup(cli: &Cli, error: &AppError) -> ExitCode {
-    report(&messages::error(error));
-    if matches!(cli.command, Command::Hook { .. }) {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(messages::exit_code(error))
+    let text = messages::error(error);
+    report(&text);
+    match cli.command {
+        Command::Hook {
+            event: HookEvent::SessionStart,
+        } => print(&messages::memory_unavailable(&text)),
+        Command::Hook { .. } => ExitCode::SUCCESS,
+        _ => ExitCode::from(messages::exit_code(error)),
     }
 }
 
@@ -102,6 +108,7 @@ fn execute(
         Command::Config { action } => catalog::config(services, action.as_ref(), json),
         Command::Import(args) => transfer::import(services, args),
         Command::Export { dir } => transfer::export(services, dir),
+        Command::Backup { file } => transfer::backup(services, file),
         Command::Doctor => transfer::doctor(services, environment),
         Command::Hook { .. } => Ok(String::new()),
     }
@@ -146,6 +153,16 @@ pub(crate) fn piped_input() -> Result<String, AppError> {
         })?;
     String::from_utf8(bytes).map_err(|_| AppError::Files {
         detail: "standard input is not UTF-8".to_owned(),
+    })
+}
+
+/// A secret from standard input, or typed at a terminal without echo.
+pub(crate) fn secret_input(name: &str) -> Result<String, AppError> {
+    if !std::io::stdin().is_terminal() {
+        return piped_input();
+    }
+    rpassword::prompt_password(messages::secret_prompt(name)).map_err(|error| AppError::Files {
+        detail: error.to_string(),
     })
 }
 

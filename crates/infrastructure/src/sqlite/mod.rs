@@ -1,5 +1,6 @@
 //! SQLite storage: one file holds memories, topics, credential metadata, settings and sessions.
 
+mod backup;
 mod credentials;
 mod memories;
 mod rows;

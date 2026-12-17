@@ -6,7 +6,7 @@ use rustymem_application::{
 };
 use rustymem_domain::SettingKey;
 
-use super::{Services, piped_input};
+use super::{Services, secret_input};
 use crate::cli::{ConfigAction, CredAction, CredArgs, TopicAction};
 use crate::views::{self, ContentsView, CredentialView, IndexView, TopicView};
 use crate::{messages, render};
@@ -85,16 +85,17 @@ pub(super) fn credentials(
             }
         }
         CredAction::Rm { name } => {
-            RemoveCredential::new(services.credentials, services.secrets).execute(name)?;
+            RemoveCredential::new(services.credentials, services.secrets, services.work)
+                .execute(name)?;
             Ok(messages::saved("credential removed", name))
         }
     }
 }
 
-/// `cred add`: the secret, if any, comes only from standard input.
+/// `cred add`: the secret, if any, comes only from standard input or a prompt without echo.
 fn save_credential(services: &Services<'_>, args: &CredArgs) -> Result<String, AppError> {
     let secret = if args.secret_stdin {
-        Some(piped_input()?)
+        Some(secret_input(&args.name)?)
     } else {
         None
     };

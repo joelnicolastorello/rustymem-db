@@ -4,7 +4,8 @@ use std::process::ExitCode;
 
 use rustymem_application::AppError;
 use rustymem_infrastructure::{
-    JsonlTranscripts, KeyringVault, MarkdownFiles, SqliteStore, SystemClock, default_database_path,
+    BackupFiles, JsonlTranscripts, KeyringVault, MarkdownFiles, SqliteStore, SystemClock,
+    default_database_path,
 };
 use rustymem_presentation::{Environment, NO_HOME, Services, fail_startup, parse, run};
 
@@ -30,6 +31,7 @@ fn main() -> ExitCode {
         Err(error) => return fail_startup(&cli, &error),
     };
     let vault = KeyringVault::new(KEYCHAIN_SERVICE);
+    let transcripts = JsonlTranscripts::new();
     let services = Services {
         memories: &store,
         topics: &store,
@@ -38,9 +40,11 @@ fn main() -> ExitCode {
         secrets: &vault,
         settings: &store,
         sessions: &store,
-        transcripts: &JsonlTranscripts,
+        transcripts: &transcripts,
         source: &MarkdownFiles,
         sink: &MarkdownFiles,
+        database: &store,
+        backups: &BackupFiles,
         work: &store,
         clock: &SystemClock,
     };

@@ -12,11 +12,14 @@ is published.
 - Plugin files are in `plugin/`; the marketplace entry is `.claude-plugin/marketplace.json`.
 - Decisions are in `docs/decisions/`.
 
-## Open findings (review 2026-12-16)
+## Review of 2026-12-16 (fixed in 0.2.0)
 
-- Autosave: any `rustymem cred ...` (even `cred show --reveal`) counts as a memory write, and a write anywhere in a stop delta resets the count to zero (`infrastructure/src/transcript.rs`, `SessionProgress::record`). The rule of what counts as a save belongs in the domain.
-- The live session index uses 4322 of its 4500-character budget; `render::fit` cuts topics first and then the last pinned lines in alphabetical order.
-- Hooks report failures only on standard error; a broken database starts the session without the index and without notice.
-- `append`, `edit`, `rm` and `restore` read the memory outside the transaction; two sessions writing the same memory can lose one write.
-- No commits yet and no automatic backup of `memory.db`.
-- `scripts/install.sh` falls back to `cargo install --git` (main) on a checksum mismatch; workflow actions are pinned by tag, not by commit.
+Every finding of the review is fixed on branch `review-fixes`; see `CHANGELOG.md` 0.2.0 and
+decisions 0006 to 0009. What the fixes did not cover:
+
+- `scripts/install.ps1` and the Windows and Linux keychains were not run; there is no machine to
+  test them here.
+- The autosave rule reads shell commands word by word, so text that only looks like a save (for
+  example a heredoc line starting with `rustymem add`) also counts. It is a reminder heuristic.
+- On macOS, after installing a new build, run `scripts/rekey-keychain-macos.sh` with a copy of the
+  old binary (decision 0009), or every secret asks for the login password.

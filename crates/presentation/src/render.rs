@@ -3,64 +3,84 @@
 use rustymem_application::{
     MemorySummary, SearchResults, SessionIndex, TopicContents, TopicSummary,
 };
-use rustymem_domain::{Credential, Memory, SecretState, SettingKey, Settings, Timestamp};
+use rustymem_domain::{Credential, Memory, SecretState, SettingKey, Settings};
 
 use crate::messages;
 
-/// Session index: header, pinned memories and topics within the character budget.
+/// Room kept for the footer note that says what did not fit.
+const NOTE_ROOM: usize = 80;
+
+/// Session index: header and pinned memories always, then the topics that fit in the budget.
 pub(crate) fn index(index: &SessionIndex) -> String {
     let total: u32 = index.topics.iter().map(|topic| topic.memories).sum();
     let header = messages::index_header(total, index.topics.len());
-    let mut lines = Vec::new();
-    if !index.pinned.is_empty() {
-        lines.push(messages::INDEX_PINNED.to_owned());
-        lines.extend(index.pinned.iter().map(|memory| {
+    let pinned: Vec<String> = index
+        .pinned
+        .iter()
+        .map(|memory| {
             format!(
                 "- {}: {}",
                 memory.name.as_str(),
                 memory.description.as_str()
             )
-        }));
-    }
-    let topics: Vec<&TopicSummary> = index
+        })
+        .collect();
+    let topics: Vec<String> = index
         .topics
         .iter()
         .filter(|topic| topic.memories + topic.credentials > 0)
+        .map(topic_line)
         .collect();
-    if !topics.is_empty() {
-        lines.push(messages::INDEX_TOPICS.to_owned());
-        lines.extend(topics.into_iter().map(topic_line));
-    }
     fit(
         &header,
-        &lines,
+        &pinned,
+        &topics,
         usize::try_from(index.budget.get()).unwrap_or(usize::MAX),
     )
 }
 
-/// Keeps whole lines while they fit in the budget and says how many were left out.
-fn fit(header: &str, lines: &[String], budget: usize) -> String {
-    let reserve = header.len() + messages::INDEX_FOOTER.len() + 80;
+/// Pinned lines are never cut; topic lines fill what is left of the budget, and a note says
+/// what did not fit or that the pinned lines alone exceed the budget.
+fn fit(header: &str, pinned: &[String], topics: &[String], budget: usize) -> String {
     let mut text = format!("{header}\n");
-    let mut used = reserve;
+    if !pinned.is_empty() {
+        push_line(&mut text, messages::INDEX_PINNED);
+        for line in pinned {
+            push_line(&mut text, line);
+        }
+    }
+    let fixed = text.chars().count() + messages::INDEX_FOOTER.chars().count() + 1;
+    let heading = messages::INDEX_TOPICS.chars().count() + 1;
+    let mut room = budget.saturating_sub(fixed + NOTE_ROOM + heading);
     let mut shown = 0;
-    for line in lines {
+    for line in topics {
         let cost = line.chars().count() + 1;
-        if used + cost > budget {
+        if cost > room {
             break;
         }
-        text.push_str(line);
-        text.push('\n');
-        used += cost;
+        room -= cost;
         shown += 1;
     }
-    if shown < lines.len() {
-        text.push_str(&messages::index_more(lines.len() - shown));
-        text.push('\n');
+    if shown > 0 {
+        push_line(&mut text, messages::INDEX_TOPICS);
+        for line in topics.iter().take(shown) {
+            push_line(&mut text, line);
+        }
     }
-    text.push_str(messages::INDEX_FOOTER);
-    text.push('\n');
+    if fixed > budget {
+        push_line(&mut text, &messages::index_over_budget(fixed, budget));
+    }
+    if shown < topics.len() {
+        push_line(&mut text, &messages::index_more(topics.len() - shown));
+    }
+    push_line(&mut text, messages::INDEX_FOOTER);
     text
+}
+
+/// Adds one line and its line break.
+fn push_line(text: &mut String, line: &str) {
+    text.push_str(line);
+    text.push('\n');
 }
 
 /// `- name [memories +credentials]: description`.
@@ -158,7 +178,7 @@ pub(crate) fn memories(memories: &[Memory]) -> String {
                 memory.name.as_str(),
                 memory.topic.as_str(),
                 memory.kind.as_str(),
-                date(memory.updated),
+                memory.updated.civil_date(),
                 memory.description.as_str(),
                 memory.body.as_str()
             )
@@ -238,50 +258,35 @@ fn lines(items: impl Iterator<Item = String>) -> String {
     text
 }
 
-/// Calendar date in UTC, as `YYYY-MM-DD`.
-pub(crate) fn date(timestamp: Timestamp) -> String {
-    let days = timestamp.unix_seconds().div_euclid(86_400) + 719_468;
-    let era = days.div_euclid(146_097);
-    let day_of_era = days - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted_month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
-    let month = if shifted_month < 10 {
-        shifted_month + 3
-    } else {
-        shifted_month - 9
-    };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn dates_are_civil_utc() {
-        assert_eq!(date(Timestamp::from_unix_seconds(0)), "1970-01-01");
-        assert_eq!(
-            date(Timestamp::from_unix_seconds(1_797_379_200)),
-            "2026-12-16"
-        );
-        assert_eq!(
-            date(Timestamp::from_unix_seconds(951_782_400)),
-            "2000-02-29"
-        );
+    fn topics_fill_the_budget_left_by_pinned_lines() {
+        let pinned: Vec<String> = (0..3).map(|n| format!("- pin-{n}: rule")).collect();
+        let topics: Vec<String> = (0..50)
+            .map(|n| format!("- topic-{n} [1]: {}", "x".repeat(40)))
+            .collect();
+        let text = fit("header", &pinned, &topics, 600);
+        assert!(text.chars().count() <= 600, "{}", text.chars().count());
+        assert!(text.contains("- pin-2: rule"));
+        assert!(text.contains("- topic-0 [1]"));
+        assert!(text.contains("more lines"));
+        assert!(!text.contains("Pinned memories alone"));
+        assert!(text.ends_with(&format!("{}\n", messages::INDEX_FOOTER)));
     }
 
     #[test]
-    fn the_index_keeps_whole_lines_within_budget() {
-        let lines: Vec<String> = (0..50)
-            .map(|n| format!("- line-{n}: {}", "x".repeat(40)))
+    fn pinned_lines_are_never_cut() {
+        let pinned: Vec<String> = (0..40)
+            .map(|n| format!("- pin-{n}: {}", "x".repeat(40)))
             .collect();
-        let text = fit("header", &lines, 600);
-        assert!(text.chars().count() <= 600, "{}", text.chars().count());
-        assert!(text.contains("more lines"));
-        assert!(text.ends_with(&format!("{}\n", messages::INDEX_FOOTER)));
+        let topics = vec!["- general [3]".to_owned()];
+        let text = fit("header", &pinned, &topics, 600);
+        assert!(text.contains("- pin-39:"));
+        assert!(!text.contains("Topics:"));
+        assert!(text.contains("Pinned memories alone take"));
+        assert!(text.contains("(+1 more lines"));
     }
 }
