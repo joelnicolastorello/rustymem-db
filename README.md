@@ -67,6 +67,17 @@ same database. Without hooks, add to that agent's instructions file (for example
 "At the start run `rustymem index`; search with `rustymem find`; save with `rustymem add` or
 `append`."
 
+Codex runs commands in a sandbox that cannot open the database, so every `rustymem` command fails
+with "Operation not permitted". Make the data folder writable in `~/.codex/config.toml`:
+
+```toml
+[sandbox_workspace_write]
+writable_roots = ["/Users/<you>/Library/Application Support/rustymem-db"]
+```
+
+Memories then work. The sandbox still hides the keychain, so `cred show --reveal` answers "secret
+not found"; secrets are readable only when Codex runs with full access.
+
 ## Uninstall
 
 `claude plugin uninstall rustymem-db@rustymem-db`, then delete the binary and, if you want, the
