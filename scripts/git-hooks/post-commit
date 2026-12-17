@@ -1,0 +1,19 @@
+#!/bin/sh
+# Pushes every commit to GitHub. Enable once per clone: git config core.hooksPath scripts/git-hooks
+[ "${RUSTYMEM_NO_PUSH:-0}" = "1" ] && exit 0
+
+# Skip in the middle of a rebase or a merge
+git_dir=$(git rev-parse --git-dir)
+if [ -d "$git_dir/rebase-merge" ] || [ -d "$git_dir/rebase-apply" ] || [ -f "$git_dir/MERGE_HEAD" ]; then
+    exit 0
+fi
+
+branch=$(git symbolic-ref --quiet --short HEAD) || exit 0
+
+# Never forces: on failure it only warns
+if git push --quiet --follow-tags origin "$branch" 2>/dev/null; then
+    echo "Pushed to GitHub: branch $branch."
+else
+    echo "Warning: the commit stays local; push failed. Try: git pull --rebase && git push" >&2
+fi
+exit 0

@@ -6,6 +6,8 @@ is published.
 - Layers: `crates/domain` → `application` → `infrastructure` / `presentation` → `bootstrap`
   (binary `rustymem`). The architecture tests enforce the direction.
 - Gate: `sh scripts/verify.sh` must end with `9 passed, 0 failed, 0 skipped` before a commit.
+- Auto-push (2026-12-17): `scripts/git-hooks/post-commit` pushes every commit to `origin`; enable once per clone with
+  `git config core.hooksPath scripts/git-hooks` (`RUSTYMEM_NO_PUSH=1` skips it). The repository is public since 2026-12-17.
 - After a round of builds: `cargo clean`.
 - User texts live only in `crates/presentation/src/messages.rs`.
 - Secrets never go to the database, logs or export; only `cred show --reveal` prints one.
