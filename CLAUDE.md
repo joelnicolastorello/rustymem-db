@@ -14,7 +14,7 @@ is published.
 
 ## Review of 2026-12-16 (fixed in 0.2.0)
 
-Every finding of the review is fixed on branch `review-fixes`; see `CHANGELOG.md` 0.2.0 and
+Every finding of the review is fixed (merged into `main`); see `CHANGELOG.md` 0.2.0 and
 decisions 0006 to 0009. What the fixes did not cover:
 
 - `scripts/install.ps1` and the Windows and Linux keychains were not run; there is no machine to
