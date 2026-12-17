@@ -8,6 +8,10 @@ characters by default; pinned rules are never cut). Claude fetches details only 
 that ignores case and accents. Credentials keep their metadata in the database and their secrets
 in the system keychain.
 
+> **Status:** tested and in daily use on macOS only. The Windows and Linux builds compile and
+> pass the automated tests, but have not been tried on a real machine yet: expect rough edges
+> there, and please open an issue if something breaks.
+
 ## Why
 
 AI coding assistants forget everything between sessions. The usual fix, Markdown memory files,
