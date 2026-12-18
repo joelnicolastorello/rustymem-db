@@ -12,9 +12,9 @@ permissions:
   attestations: write
 
 jobs:
-  # Builds, packages and uploads one release asset per target. macOS runners are rarely
-  # available, so the macOS assets are built on the maintainer's Mac with
-  # scripts/release-macos.sh and uploaded to the same release.
+  # Builds, packages and uploads one release asset per target. The macOS assets come from
+  # release-macos.yml, which waits for a macOS runner without holding up this workflow; when none
+  # comes, scripts/release-macos.sh builds them on a Mac.
   build:
     name: build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}

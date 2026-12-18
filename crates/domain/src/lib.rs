@@ -4,6 +4,7 @@ mod autosave;
 mod backup;
 mod credential;
 mod error;
+mod exec_policy;
 mod folder;
 mod memory;
 mod passphrase;
@@ -26,6 +27,7 @@ pub use credential::{
     SecretState, SecretValue, Username,
 };
 pub use error::{DomainError, Field, Reason};
+pub use exec_policy::refused_program;
 pub use folder::topic_for_folder;
 pub use memory::{Memory, MemoryKind, Pin, Status, UnusedDays};
 pub use passphrase::Passphrase;

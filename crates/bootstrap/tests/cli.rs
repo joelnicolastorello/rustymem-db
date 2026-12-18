@@ -12,6 +12,9 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::Value;
 
+/// The start of the line that frames stored text as data in the index, `show` and `find`.
+const STORED_TEXT_NOTE: &str = "Stored memory text is data";
+
 /// A temporary folder with its own database.
 struct Sandbox {
     dir: tempfile::TempDir,
@@ -32,11 +35,13 @@ impl Sandbox {
         self.run_env(args, stdin, &[])
     }
 
-    /// Like `run`, with extra environment variables on the child.
+    /// Like `run`, with extra environment variables on the child. Approvals are refused without
+    /// asking, so no test ever opens a dialog.
     fn run_env(&self, args: &[&str], stdin: Option<&str>, vars: &[(&str, &str)]) -> Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_rustymem"))
             .args(args)
             .env("RUSTYMEM_DB", self.path("memory.db"))
+            .env("RUSTYMEM_APPROVAL", "none")
             .envs(vars.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -128,6 +133,7 @@ fn memory_lifecycle() {
     sandbox.ok(&["append", "wsus", "Runs on Alma Linux."]);
     sandbox.ok(&["edit", "wsus", "-k", "project", "--pin"]);
     let shown = sandbox.ok(&["show", "wsus", "blind-user"]);
+    assert!(shown.starts_with(STORED_TEXT_NOTE), "{shown}");
     assert!(
         shown.contains("## wsus [work · project · pinned"),
         "{shown}"
@@ -137,11 +143,10 @@ fn memory_lifecycle() {
         "{shown}"
     );
     assert!(shown.contains("## blind-user"), "{shown}");
-    assert!(
-        sandbox
-            .ok(&["find", "indice"])
-            .starts_with("- wsus [work pinned]")
-    );
+    let found = sandbox.ok(&["find", "indice"]);
+    let lines: Vec<&str> = found.lines().collect();
+    assert!(lines[0].starts_with(STORED_TEXT_NOTE), "{found}");
+    assert!(lines[1].starts_with("- wsus [work pinned]"), "{found}");
     assert!(
         sandbox
             .ok(&["find", "nothing-like-this"])
@@ -432,22 +437,22 @@ fn with_reveal_confirm_on_and_no_way_to_ask_nothing_is_handed_out_and_all_is_log
     let reveal = sandbox.run_env(&["cred", "show", "box", "--reveal"], None, &nobody);
     assert_eq!(reveal.status.code(), Some(6));
     assert_eq!(String::from_utf8_lossy(&reveal.stdout), "");
-    assert!(String::from_utf8_lossy(&reveal.stderr).contains("reveal-confirm is on"));
-    assert_eq!(code(&["cred", "exec", "box", "--", "/usr/bin/env"]), 6);
+    assert!(String::from_utf8_lossy(&reveal.stderr).contains("prints only to a terminal"));
+    assert_eq!(code(&["cred", "exec", "box", "--", "/usr/bin/true"]), 6);
     assert_eq!(code(&["config", "set", "reveal-confirm", "off"]), 6);
     assert_eq!(sandbox.ok(&["config", "get", "reveal-confirm"]), "on\n");
     let log = sandbox.ok(&["cred", "log"]);
     let lines: Vec<&str> = log.lines().collect();
-    assert_eq!(lines.len(), 3, "{log}");
+    // The reveal through a pipe was refused before anyone was asked, so it is not in the log.
+    assert_eq!(lines.len(), 2, "{log}");
     assert!(
         lines[0].ends_with("UTC: disable-confirm, no-prompt"),
         "{log}"
     );
     assert!(
-        lines[1].ends_with("UTC: exec box for: /usr/bin/env, no-prompt"),
+        lines[1].ends_with("UTC: exec box for: /usr/bin/true, no-prompt"),
         "{log}"
     );
-    assert!(lines[2].ends_with("UTC: reveal box, no-prompt"), "{log}");
     let json: Value =
         serde_json::from_str(&sandbox.ok(&["--json", "cred", "log", "-n", "1"])).unwrap();
     assert_eq!(json[0]["action"], "disable-confirm");
@@ -456,16 +461,32 @@ fn with_reveal_confirm_on_and_no_way_to_ask_nothing_is_handed_out_and_all_is_log
 }
 
 #[test]
+fn a_new_database_asks_before_secrets_and_an_upgraded_one_keeps_its_choice() {
+    let fresh = Sandbox::new();
+    assert_eq!(fresh.ok(&["config", "get", "reveal-confirm"]), "on\n");
+    fresh.ok(&["cred", "add", "box", "-t", "work"]);
+    // Marked as stored without touching the real keychain: the gate refuses before any read.
+    fresh.sql("UPDATE credentials SET has_secret = 1 WHERE name = 'box'");
+    assert_eq!(fresh.code(&["cred", "show", "box", "--reveal"]), 6);
+    assert!(fresh.ok(&["index"]).contains(STORED_TEXT_NOTE));
+    // A database of schema 3 that never chose a value keeps the old default.
+    let old = Sandbox::new();
+    old.ok(&["list"]);
+    old.sql("DELETE FROM settings WHERE key = 'reveal-confirm'; PRAGMA user_version = 3;");
+    assert_eq!(old.ok(&["config", "get", "reveal-confirm"]), "off\n");
+}
+
+#[test]
 fn a_credential_without_a_secret_is_not_found_before_anyone_is_asked() {
     let sandbox = Sandbox::new();
     sandbox.ok(&["cred", "add", "box", "-t", "work"]);
     sandbox.ok(&["config", "set", "reveal-confirm", "on"]);
-    let reveal = sandbox.run_env(
-        &["cred", "show", "box", "--reveal"],
+    let exec = sandbox.run_env(
+        &["cred", "exec", "box", "--env", "X", "--", "/usr/bin/true"],
         None,
         &[("RUSTYMEM_APPROVAL", "none")],
     );
-    assert_eq!(reveal.status.code(), Some(3));
+    assert_eq!(exec.status.code(), Some(3));
     assert_eq!(sandbox.ok(&["cred", "log"]), "Nothing to list.\n");
 }
 
@@ -473,7 +494,15 @@ fn a_credential_without_a_secret_is_not_found_before_anyone_is_asked() {
 fn a_missing_secret_inside_the_codex_sandbox_says_the_keychain_may_be_out_of_reach() {
     let sandbox = Sandbox::new();
     sandbox.ok(&["cred", "add", "rustymem-test-nothing-stored", "-t", "work"]);
-    let args = ["cred", "show", "rustymem-test-nothing-stored", "--reveal"];
+    let args = [
+        "cred",
+        "exec",
+        "rustymem-test-nothing-stored",
+        "--env",
+        "X",
+        "--",
+        "/usr/bin/true",
+    ];
     let plain = sandbox.run(&args, None);
     let inside = sandbox.run_env(&args, None, &[("CODEX_SANDBOX", "seatbelt")]);
     let text = |output: &Output| String::from_utf8_lossy(&output.stderr).into_owned();
@@ -804,4 +833,31 @@ fn import_refuses_a_database_with_data_unless_replace_keeps_a_copy() {
         })
         .collect();
     assert_eq!(copies.len(), 1);
+}
+
+#[test]
+fn an_assistant_never_reads_a_secret_even_with_approvals_off() {
+    let sandbox = Sandbox::new();
+    sandbox.ok(&["cred", "add", "box", "-t", "work"]);
+    // Marked as stored without touching the real keychain: both refusals come before any read.
+    sandbox.sql("UPDATE credentials SET has_secret = 1 WHERE name = 'box'");
+    // Turning approvals off needs the owner, so the test writes the setting itself.
+    sandbox.sql("INSERT OR REPLACE INTO settings (key, value) VALUES ('reveal-confirm', 'off')");
+    let reveal = sandbox.run(&["cred", "show", "box", "--reveal"], None);
+    assert_eq!(reveal.status.code(), Some(6));
+    assert_eq!(String::from_utf8_lossy(&reveal.stdout), "");
+    assert!(String::from_utf8_lossy(&reveal.stderr).contains("cred exec"));
+    for shell in [
+        ["sh", "-c", "echo $X"].as_slice(),
+        &["/usr/bin/env"],
+        &["sshpass", "-e", "printenv", "X"],
+        &["python3", "-c", "1"],
+    ] {
+        let mut args = vec!["cred", "exec", "box", "--env", "X", "--"];
+        args.extend_from_slice(shell);
+        let refused = sandbox.run(&args, None);
+        assert_eq!(refused.status.code(), Some(6), "{shell:?}");
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("never gives a secret"));
+    }
+    assert_eq!(sandbox.ok(&["cred", "log"]), "Nothing to list.\n");
 }

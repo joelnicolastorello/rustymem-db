@@ -107,6 +107,8 @@ pub enum Command {
     },
     /// Check the database, the keychain and the settings.
     Doctor,
+    /// Serve memories to MCP clients over standard input and output; never credentials.
+    Mcp,
     /// Entry points for Claude Code hooks; they read the hook JSON from standard input.
     Hook {
         #[command(subcommand)]
@@ -239,6 +241,9 @@ pub enum CredAction {
         /// Variable that receives the secret.
         #[arg(long, value_name = "VAR", default_value = DEFAULT_SECRET_VARIABLE)]
         env: String,
+        /// Write the secret and a newline to the program's standard input instead (`sudo -S`).
+        #[arg(long, conflicts_with = "env")]
+        stdin: bool,
         /// The program and its arguments, after `--`.
         #[arg(last = true, required = true, value_name = "PROGRAM [ARGS]...")]
         command: Vec<OsString>,

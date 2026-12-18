@@ -9,43 +9,65 @@ is published.
 - Auto-push (2026-12-17): `scripts/git-hooks/post-commit` pushes every commit to `origin`; enable once per clone with
   `git config core.hooksPath scripts/git-hooks` (`RUSTYMEM_NO_PUSH=1` skips it). The repository is public since 2026-12-17.
 - After a round of builds: `cargo clean`.
-- User texts live only in `crates/presentation/src/messages.rs` and its submodules (`messages/secrets.rs`);
-  `messages.rs` is at the 400-line cap, so new texts go to a submodule.
+- User texts live only in `crates/presentation/src/messages.rs` and its submodules (`messages/secrets.rs`,
+  `messages/index.rs`); new texts go to a submodule, `messages.rs` stays under the 400-line cap.
 - Secrets never go to the database, logs or export; only `cred show --reveal` prints one. Every secret
   that leaves the keychain passes `SecretGate` (approval when `reveal-confirm` is on, and a row in
-  `secret_uses`, shown by `cred log`); see decision 0015.
+  `secret_uses`, shown by `cred log`); see decision 0015. `reveal-confirm` is on by default from
+  0.5.0; a database from an older version keeps an explicit `off` (schema 4, decision 0016).
+- The assistant uses secrets, never reads them (decisions 0019, 0020): `--reveal` only to a
+  terminal; reveal, `migrate export` and turning approvals off always ask; macOS asks with Touch ID
+  or the login password (`approval/owner.rs`, no terminal fallback); `cred exec` refuses the
+  programs in `domain/src/exec_policy.rs` and masks the secret in the output
+  (`infrastructure/src/programs/mask.rs`). Tests cannot reveal: they check refusals.
+- `rustymem mcp` (`presentation/src/mcp/`) gets only memory ports, never credentials (decision 0021).
+- The index, `show` and `find` start with the line that marks stored text as data (decision 0017);
+  index texts live in `messages/index.rs`.
+- Approval adapters (`infrastructure/src/approval/`): the Linux and Windows dialogs are compiled
+  on every system, so clippy on the Mac checks them too; their tests that need the real program
+  (PowerShell) run only on Windows CI. macOS uses only `owner.rs` (Touch ID), built only there.
+- Pending work, untested parts and known limits: `docs/PENDING.md` (keep it current; this file
+  does not list them).
 - `sh scripts/benchmark-tokens.sh [binary]` gives the token table of the README.
 - Plugin files are in `plugin/`; the marketplace entry is `.claude-plugin/marketplace.json`.
 - Decisions are in `docs/decisions/`.
 
-## Review of 2026-12-16 (fixed in 0.2.0)
+## Operating notes
 
-Every finding of the review is fixed (merged into `main`); see `CHANGELOG.md` 0.2.0 and
-decisions 0006 to 0009. What the fixes did not cover:
-
-- `scripts/install.ps1` and the Windows and Linux keychains were not run; there is no machine to
-  test them here.
-- The autosave rule reads shell commands word by word, so text that only looks like a save (for
-  example a heredoc line starting with `rustymem add`) also counts. It is a reminder heuristic.
-- On macOS, after installing a new build, run `scripts/rekey-keychain-macos.sh` with a copy of the
-  old binary (decision 0009), or every secret asks for the login password.
+- Never run a development build against the real database: use `--db` or `RUSTYMEM_DB` with a
+  throwaway file (on 2026-12-17 a `cargo run -- index` moved the real database to schema 2).
+- On macOS, after installing an ad-hoc signed build, run `scripts/rekey-keychain-macos.sh` with a
+  copy of the old binary (decision 0009), or every secret asks for the login password;
+  `scripts/install-local-macos.sh` signs with the team identity and needs no move (decision 0011).
 
 ## Published
 
-Public (checked 2026-12-18): https://github.com/joelnicolastorello/rustymem-db; tag `v0.4.0` (2026-12-18) is the latest; each `v*` tag runs
-the release workflow for Linux and Windows. macOS is out of GitHub's workflows (its runners were
-almost never available): after the workflow creates the release, run
-`sh scripts/release-macos.sh` from the tagged commit with a clean tree; it builds both macOS
-archives and uploads them. Then `cargo clean`.
+Public: https://github.com/joelnicolastorello/rustymem-db. Tag `v0.5.0` (2026-12-18) is the
+latest published release.
+Each `v*` tag runs `release.yml` (Linux and Windows) and `release-macos.yml` (both macOS archives
+on one runner, with provenance; it waits for a runner without holding anything up). If no macOS
+runner comes, cancel nothing by hand: run `sh scripts/release-macos.sh` from the tagged commit
+with a clean tree; it skips archives already uploaded, cancels the waiting run and uploads the
+rest (checksum only). Then `cargo clean`.
 
-## External review of 2026-12-18 (released in 0.4.0)
+GitHub state (2026-12-18): private vulnerability reporting is on. The `ci` workflow, disabled by
+hand on 2026-12-17, is enabled again: each push runs `verify.sh` on Ubuntu and the tests and
+clippy on Windows. macOS is not in its matrix (its job never got a runner), so on macOS only the
+local `verify.sh` runs.
 
-Done: Security model and Measured token use in the README (auto memory loads only `MEMORY.md`, first
-200 lines or 25 KB, so the README no longer says memory files load whole), `reveal-confirm`,
-`cred log`, signed build provenance in `release.yml` (from the next tag), `CONTRIBUTING.md`, issue
-templates, marketplace owner. Not done: real Linux and Windows tests (dialogs included), GIF,
-comparison table with MCP memory servers, one-step install, Homebrew tap and `cargo binstall`, a
-real-keychain test in CI, labels on GitHub, measuring the autosave threshold with real use.
-Private vulnerability reporting is off on GitHub, so the issue template's security link fails
-until it is turned on.
+## History
 
+- 2026-12-16 review: fixed in 0.2.0 (decisions 0006 to 0009).
+- 2026-12-18 external review: released in 0.4.0 (security model, token benchmark,
+  `reveal-confirm`, `cred log`, provenance for Linux and Windows, `CONTRIBUTING.md`, issue
+  templates).
+- 2026-12-18 second external review, fixed in 0.5.0: approvals on by default with old databases
+  kept on `off`, the two-minute limit enforced for kdialog, the Windows message box and the
+  terminal, the stored-text note in index/`show`/`find`, the `save` skill on `cred exec`, macOS
+  provenance through `release-macos.yml`, `SECURITY.md` and private reporting, `docs/PENDING.md`,
+  and the README on what Linux and Windows tests cover (decisions 0016 to 0018).
+- 2026-12-18 third review (an e-mail on the 0.4.0 product) and the owner's request that the
+  assistant never knows a secret, also in 0.5.0: Touch ID approvals, terminal-only reveal, masked
+  `cred exec` with refused programs and `--stdin`, `rustymem mcp`, the comparison table
+  (decisions 0019 to 0021). Name check: `rustymem` and `rustymem-db` are free on crates.io and
+  Homebrew; `williamw520/rustymem` on GitHub is an unrelated memcached client.

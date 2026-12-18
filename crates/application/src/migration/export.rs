@@ -97,12 +97,12 @@ mod tests {
         let world = World::with_credentials(&[("with-secret", true), ("without", false)]);
         world.keep_secret("with-secret", "s3cret");
         let passphrase = Passphrase::new("correct horse battery").unwrap();
-        let gates = GateWorld::new(Approval::Denied);
+        let gates = GateWorld::new(Approval::Granted);
         let gate = gates.gate();
         let outcome = ExportMigration::new(&world, &world, &world, &world, &gate)
             .execute(Path::new("out.bundle"), &passphrase)
             .unwrap();
-        assert_eq!(gates.outcomes(), ["given"]);
+        assert_eq!(gates.outcomes(), ["approved"]);
         assert_eq!(outcome.secrets, 1);
         assert_eq!(outcome.file_bytes, 7);
         assert_eq!(
@@ -115,7 +115,7 @@ mod tests {
     fn a_secret_missing_from_the_keychain_is_skipped() {
         let world = World::with_credentials(&[("lost", true)]);
         let passphrase = Passphrase::new("correct horse battery").unwrap();
-        let gates = GateWorld::new(Approval::Denied);
+        let gates = GateWorld::new(Approval::Granted);
         let gate = gates.gate();
         let outcome = ExportMigration::new(&world, &world, &world, &world, &gate)
             .execute(Path::new("out.bundle"), &passphrase)
@@ -124,11 +124,11 @@ mod tests {
     }
 
     #[test]
-    fn a_denied_export_writes_nothing() {
+    fn a_denied_export_writes_nothing_even_with_approvals_off() {
         let world = World::with_credentials(&[("with-secret", true)]);
         world.keep_secret("with-secret", "s3cret");
         let passphrase = Passphrase::new("correct horse battery").unwrap();
-        let gates = GateWorld::confirming(Approval::Denied);
+        let gates = GateWorld::new(Approval::Denied);
         let gate = gates.gate();
         let refused = ExportMigration::new(&world, &world, &world, &world, &gate)
             .execute(Path::new("out.bundle"), &passphrase);

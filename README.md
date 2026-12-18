@@ -8,9 +8,13 @@ characters by default; pinned rules are never cut). Claude fetches details only 
 that ignores case and accents. Credentials keep their metadata in the database and their secrets
 in the system keychain.
 
-> **Status:** tested and in daily use on macOS only. The Windows and Linux builds compile and
-> pass the automated tests, but have not been tried on a real machine yet: expect rough edges
-> there, and please open an issue if something breaks.
+> **Status:** tested and in daily use on macOS only. Nobody has run it on a real Linux or Windows
+> machine yet. GitHub builds it there and runs the automated tests on every push (Linux: every
+> quality gate; Windows: the tests and clippy). Those cover the database, search, settings, the
+> command line, the hooks and the approval logic, with stand-in programs in place of the dialogs.
+> They do not cover the real keychains (Secret Service, Credential Manager), the real dialogs
+> (zenity, kdialog, the Windows message box) or the installers. Expect rough edges there, and
+> please open an issue if something breaks.
 
 ## Why
 
@@ -40,23 +44,63 @@ bytes divided by 4.
 
 | Memories | Auto memory: `MEMORY.md` loaded, bytes (~tokens) | Memories missing from that index | rustymem index, bytes (~tokens) | All in one `CLAUDE.md`, bytes (~tokens) |
 | ---: | ---: | ---: | ---: | ---: |
-| 50 | 5,541 (~1,386) | 0 | 1,675 (~419) | 36,937 (~9,235) |
-| 200 | 22,548 (~5,637) | 0 | 1,692 (~423) | 149,025 (~37,257) |
-| 500 | 22,548 (~5,637) | 300 | 1,692 (~423) | 374,203 (~93,551) |
+| 50 | 5,541 (~1,386) | 0 | 1,842 (~461) | 36,937 (~9,235) |
+| 200 | 22,548 (~5,637) | 0 | 1,859 (~465) | 149,025 (~37,257) |
+| 500 | 22,548 (~5,637) | 300 | 1,859 (~465) | 374,203 (~93,551) |
 
 How to read it:
 
 - The rustymem index stays the same size as memories grow, because it lists topics with counts,
   not one line per memory. The full-text search reaches every memory, so none falls out of
   sight.
-- Against auto memory with one index line per memory, the saving is about 1,000 tokens per
+- Against auto memory with one index line per memory, the saving is about 900 tokens per
   session at 50 memories and about 5,200 from 200 on, where auto memory also stops showing
   memories.
 - A hand-curated `MEMORY.md`, with one line per group of memories, can be as small as the
-  rustymem index. The maintainer's own, 40 lines for 237 memory files, was about 4,300 bytes, the
-  same as the rustymem index for those memories.
+  rustymem index. The maintainer's own, 40 lines for 237 memory files, was about 4,300 bytes,
+  close to the rustymem index for those memories.
 - Reading one memory costs about the same both ways: the whole memory. rustymem adds a search
   first, one line per hit.
+- The MCP mode (`rustymem mcp`, for clients other than Claude Code) adds its tool list, about
+  890 bytes (~220 tokens) per session, whatever the size of the store; a client that also reads
+  the index resource pays the index on top.
+
+## Other clients (MCP)
+
+Claude Code uses the command line and the hooks above, which is the cheapest way. Clients that
+speak MCP instead (Cursor, Claude Desktop, Codex and other agents) can run `rustymem mcp`, the
+same binary and database:
+
+- Four tools, `find`, `show`, `add` and `append`, and the session index as the resource
+  `rustymem://index`. The tool list a client keeps in context is about 890 bytes (~220 tokens).
+- Memories only: the server has no access to credentials or secrets, by construction. Use
+  `cred exec` from a terminal for those.
+- Register it in the client as the command `rustymem` with the argument `mcp`; for Codex, in
+  `~/.codex/config.toml`:
+
+  ```toml
+  [mcp_servers.rustymem]
+  command = "rustymem"
+  args = ["mcp"]
+  ```
+
+- `rustymem config set mcp off` makes it refuse to serve.
+
+## How it compares
+
+| | rustymem-db | `CLAUDE.md` / `AGENTS.md` in Git | Claude Code auto memory | Typical MCP memory server |
+| --- | --- | --- | --- | --- |
+| What a session loads | A compact index (~465 tokens) whatever the number of memories | The whole file | `MEMORY.md`, first 200 lines or 25 KB | The tool list; memories on request |
+| Finding one fact | Full-text search, one line per hit | Read the file | Read the topic file | Search tool (often semantic, needs embeddings) |
+| Scope | One store for every project and agent on the machine | One repository | One project | One server |
+| Shared and reviewed by a team | No | Yes: history, review, permissions | No | Depends on the server |
+| Secrets | Keychain; used without being shown | Must never be there | Must never be there | Usually not handled |
+| Needs | One binary | Git | Nothing | Often a runtime, a database or an embedding API |
+
+Use both: rules the team shares belong in the repository, where Git gives them history and review.
+Personal facts, how your machines are set up and what you learned last week belong in a memory that
+follows you across projects and agents and costs little to load, without filling commits with
+notes.
 
 ## Install
 
@@ -71,12 +115,14 @@ How to read it:
    exists for your platform do they build it with
    `cargo install --locked --git https://github.com/joelnicolastorello/rustymem-db rustymem-db`;
    a checksum mismatch or a broken archive stops the install. The checksum comes from the same
-   release as the binary, so it catches a broken download, not a tampered release. From 0.4.0 on,
-   the Linux and Windows archives carry a signed build provenance (GitHub artifact attestations,
-   Sigstore); to check that one was built by this repository's release workflow, download it and
-   run `gh attestation verify rustymem-<target>.tar.gz --repo joelnicolastorello/rustymem-db`.
-   The macOS archives are built on the maintainer's Mac (`scripts/release-macos.sh`), because
-   GitHub's macOS runners are rarely available, so they have the checksum only.
+   release as the binary, so it catches a broken download, not a tampered release. The release
+   archives carry a signed build provenance (GitHub artifact attestations, Sigstore): Linux and
+   Windows from 0.4.0, macOS from 0.5.0. To check that an archive was built by this repository's
+   workflows, download it and run
+   `gh attestation verify rustymem-<target>.tar.gz --repo joelnicolastorello/rustymem-db`.
+   GitHub's macOS runners are often unavailable; when the macOS workflow cannot run, the maintainer
+   builds those two archives on a Mac (`scripts/release-macos.sh`). They then have the checksum
+   only, and `gh attestation verify` fails for them.
 
 2. Install the Claude Code plugin:
 
@@ -93,36 +139,51 @@ How to read it:
 
 ## Security model
 
-rustymem-db keeps secrets out of memory files, the database, exports and backups. It does not
-keep them from the assistant: that is what it is for. Know what that means before you store one.
+Memories and secrets are kept apart. Memories are text in SQLite that the assistant reads.
+Secrets live only in the system keychain: never in the database, logs, exports, backups or the
+MCP server. The rule from 0.5.0: **the assistant can use a secret, never read it, and nobody but
+you can see one.**
 
-- **The assistant can read every stored secret.** `cred show --reveal` prints one and
-  `cred exec` hands one to a program. A prompt injection, such as a web page, issue, e-mail or
-  file with hidden instructions, can make the assistant use a secret for someone else or print
-  it where others can read it.
-- **Store only what you would let an assistant use**: development and lab credentials, test API
-  keys, low-risk accounts. Never banking, payment or recovery credentials, and never the keys to
-  production systems you cannot afford to lose.
-- **Turn on approvals** to decide each time: `rustymem config set reveal-confirm on`. Then
-  `cred show --reveal`, `cred exec` and `migrate export` show a system dialog that names the
-  credential and, for `cred exec`, the whole command; Deny is the default and two minutes without
-  an answer refuse. Without a dialog (an SSH session, a headless machine) it asks at the
-  terminal, and with neither it refuses. Turning approvals off needs an approval too.
+- **Using without reading.** `cred exec NAME --env VAR -- PROGRAM` gives the secret to one
+  program, never to a shell, and prints that program's output with the secret replaced by
+  `********`. It refuses shells, interpreters, wrappers and programs that print their environment
+  (`sh`, `python`, `env`, `printenv`, `sudo`, `xargs` and others), also behind `sshpass`.
+  `--stdin` writes the secret to the program's standard input instead, for `sudo -S`.
+- **Seeing is for you only.** `cred show --reveal` prints only to a terminal; through a pipe or a
+  file, where an assistant reads, it refuses. Printing a secret, `migrate export` and turning
+  approvals off always ask you, even with approvals off.
+- **On macOS you answer with Touch ID**, or your login password when there is no finger. The
+  system draws that prompt, so no program can click or type the answer, and someone else at your
+  computer cannot pass it. Without a window session (over SSH) the request is refused. On Linux
+  and Windows the question is a system dialog, else the terminal: weaker, because a program can
+  click a dialog or type at a terminal it owns.
+- **Approvals for `cred exec`** (`reveal-confirm`, on by default from 0.5.0; an installation made
+  before keeps the `off` it had) ask before each use, naming the whole command. Turn them on with
+  `rustymem config set reveal-confirm on`; turning them off asks you.
 - **Check what happened**: `rustymem cred log` lists every request for a secret (time,
-  credential, command, given, approved, denied or refused for lack of a way to ask), approvals on
-  or off. It never holds the secret itself.
-- **What this does not stop.** Approvals guard against an assistant that is tricked, not against
-  a program that already runs as you. Such a program can edit the database (turn approvals off,
-  delete log rows), point rustymem at a database of its own, read the Linux Secret Service
-  directly while it is unlocked, or click the dialog with desktop-control tools. On macOS the
-  keychain still asks for your login password when another program reads a rustymem item. To
-  keep an assistant from editing the database, deny it shell access to `sqlite3` in your Claude
-  Code permissions.
-- **`cred exec` is safer than `--reveal`, not private.** The secret never passes through a shell,
-  the command line or the terminal, but other processes of your user can read a running
-  program's environment.
+  credential, command, given, approved, denied or refused for lack of a way to ask). Requests
+  refused before anyone was asked (a pipe, a refused program) are not listed.
+- **What this does not stop.** These measures stop an assistant that is tricked or careless and a
+  person at your computer; they are not a sandbox. A program running as you can still tell an
+  allowed program to leak a secret in a changed form (psql's `\!`, an ssh `ProxyCommand`, a server
+  that echoes headers; the mask catches the secret only as it is), edit the database (turn
+  approvals off, delete log rows), read the Linux Secret Service while it is unlocked, or build
+  and sign its own binary with your developer identity, which the macOS keychain trusts like
+  rustymem. Against an assistant that sets out to do that, run it in a sandbox without keychain
+  access. Store only what you would let an assistant use: development and lab credentials, test
+  API keys, low-risk accounts; never banking, payment or recovery credentials.
+- **Memories come back in every session.** The index loaded at each session start is built from
+  the database, and `show` and `find` print stored text. A memory that copied a web page, issue,
+  e-mail or file with hidden instructions brings those instructions into every later session.
+  rustymem marks stored text as data in its output (one line in the index, and before what `show`
+  and `find` print, not in `--json`), and the `save` skill tells the assistant to write facts in
+  its own words and never copy instructions into a memory. That is a hint to the assistant, not a
+  guarantee: review pinned memories now and then (`rustymem list --pinned`) and remove what you
+  did not ask for.
 - Daily backups and `export` never contain secrets. `migrate export` does, sealed with your
   passphrase; keep that file as private as the keychain.
+- Found a vulnerability? Report it privately as [SECURITY.md](SECURITY.md) explains, never in a
+  public issue.
 
 ## Moving from auto memory
 
@@ -146,8 +207,8 @@ keep them from the assistant: that is what it is for. Know what that means befor
    the old `.md` files, so the same facts are not loaded twice.
 6. If the index ends with `(+N more lines…)`, raise the budget: `rustymem config set index-budget 4500`.
    Pinned memories always show; if they alone take more than the budget, the index says so.
-7. Optional, in your `CLAUDE.md`: "Look up hosts and credentials with `rustymem find` and
-   `rustymem cred show <name> --reveal` before asking me."
+7. Optional, in your `CLAUDE.md`: "Look up hosts and credentials with `rustymem find` before
+   asking me, and log in with `rustymem cred exec <name> --env VAR -- <program>`."
 
 ## Uninstall
 
@@ -159,7 +220,7 @@ remove them with `rustymem cred rm <name>` or the system keychain app.
 
 | Part | Effect |
 | --- | --- |
-| `SessionStart` hook | Prints the index: pinned memories, the names kept for the folder it started in, topics, a one-line cheat sheet. Runs again after compaction. Takes the daily backup when a backup folder is set. If the database cannot be read, it prints one line saying memory is unavailable, so Claude can tell you. |
+| `SessionStart` hook | Prints the index: a line that marks stored text as data, pinned memories, the names kept for the folder it started in, topics, a one-line cheat sheet. Runs again after compaction. Takes the daily backup when a backup folder is set. If the database cannot be read, it prints one line saying memory is unavailable, so Claude can tell you. |
 | `Stop` hook | Reads the session transcript incrementally and counts work (edit tools and shell commands that are not read-only); it never blocks or prints. |
 | `UserPromptSubmit` hook | After 15 work calls since the last memory save, adds a short note as context asking Claude to save what matters (at most 3 per session). `SessionStart` does the same after a compaction. Saves are `add`, `append`, `edit`, `cred add` and `import`; reads such as `cred show --reveal` do not count. |
 | `save` skill | `/rustymem-db:save`: what deserves saving and how to do it with few tokens. |
@@ -170,18 +231,19 @@ remove them with `rustymem cred rm <name>` or the system keychain app.
 | Command | Purpose |
 | --- | --- |
 | `index [--here PATH]` | The session index; `--here` adds the names kept for the topic that matches a folder. |
-| `find <words> [-t topic] [-n count]` | One line per hit, memories and credentials. |
-| `show <name>...` | Whole memories; each one counts as a read. |
+| `find <words> [-t topic] [-n count]` | One line per hit, memories and credentials, after a line that marks stored text as data. |
+| `show <name>...` | Whole memories, after the same line; each one counts as a read. |
 | `list [--pinned \| --archived \| -t topic \| --unused [--days N]]` | One line per memory; `--unused` lists unpinned memories not read or updated for N days (1..3650, default 60), oldest first. |
 | `add <name> -t topic -k kind -d line [-b body \| -b -] [--pin] [--replace]` | New memory; `-b -` reads standard input. |
 | `append <name> <text \| ->` | Adds a paragraph without rewriting the body. |
 | `edit <name> [-d] [-b] [-t] [-k] [--pin \| --unpin]` | Changes fields. |
 | `rm <name> [--purge]`, `restore <name>` | Archive, delete for good, bring back. |
 | `topics [show <topic> \| set <topic> <description>]` | Topics. |
-| `cred add\|show\|list\|rm` | Credentials; `--secret-stdin` stores (piped, or typed without echo at a terminal), `show --reveal` prints only the secret. |
+| `cred add\|show\|list\|rm` | Credentials; `--secret-stdin` stores (piped, or typed without echo at a terminal), `show --reveal` prints only the secret, only to a terminal and after your approval. |
 | `cred log [-n N]` | The newest requests for secrets (1..50, default 20); never a secret. |
-| `cred exec <name> [--env VAR] -- <program> [args]` | Runs a program with the secret in `VAR` (default `RUSTYMEM_SECRET`), with no shell and nothing on the command line; exits with the program's code. Other processes of your user can read a running program's environment. |
-| `config [get \| set <key> <value>]` | `autosave on\|off`, `autosave-threshold 5..1000`, `autosave-limit 0..20`, `index-budget 500..9000`, `backup-dir off\|<absolute folder>`, `backup-keep 1..365`, `reveal-confirm on\|off` (see Security model). |
+| `cred exec <name> [--env VAR \| --stdin] -- <program> [args]` | Runs a program with the secret in `VAR` (default `RUSTYMEM_SECRET`) or, with `--stdin`, on its standard input; no shell, nothing on the command line, and the secret hidden as `********` in its output. Refuses shells, interpreters, wrappers and environment printers. Exits with the program's code. Other processes of your user can read a running program's environment. |
+| `mcp` | Serves memories (never credentials) to MCP clients over standard input and output; see Other clients. |
+| `config [get \| set <key> <value>]` | `autosave on\|off`, `autosave-threshold 5..1000`, `autosave-limit 0..20`, `index-budget 500..9000`, `backup-dir off\|<absolute folder>`, `backup-keep 1..365`, `reveal-confirm on\|off` (default `on`; see Security model), `mcp on\|off` (default `on`). |
 | `import <dir> [--map file] [--dry-run] [--replace]`, `export <dir>` | Markdown in and out; exports never contain secrets and go into a new or empty folder. |
 | `backup <file>` | A consistent copy of the database in a new file. |
 | `migrate export <file>`, `migrate import <file> [--replace]` | The whole installation (database and keychain secrets) in one file sealed with a passphrase; see Moving to a new machine. |
@@ -189,7 +251,7 @@ remove them with `rustymem cred rm <name>` or the system keychain app.
 
 Global options: `--db <path>` (or `RUSTYMEM_DB`) and `--json`. Kinds: `user`, `feedback`,
 `project`, `reference`. Exit codes: 0 ok, 1 failure, 2 usage, 3 not found, 4 already exists,
-5 invalid input or an unusable migration bundle, 6 a secret not approved. Hooks always exit 0 so a broken database never blocks a session; the session
+5 invalid input or an unusable migration bundle, 6 a secret not handed out (refused, not approved, not a terminal or a refused program). Hooks always exit 0 so a broken database never blocks a session; the session
 start hook says so in its output instead.
 
 ## Why it saves tokens
@@ -202,7 +264,8 @@ start hook says so in its output instead.
 ## Keychain notes
 
 - macOS Keychain, Windows Credential Manager and the Linux Secret Service are supported.
-- No password prompt in normal use. On macOS an ad-hoc signed binary (the release downloads and
+- No keychain password prompt in normal use (the approval dialog of the Security model is
+  separate). On macOS an ad-hoc signed binary (the release downloads and
   plain `cargo` builds) is known to the keychain only by its code hash, so a new version would
   ask for the keychain password once per secret. `install.sh` avoids that: it keeps the binary
   it replaces and moves every secret to the new one with `rekey-keychain-macos.sh`. If a move

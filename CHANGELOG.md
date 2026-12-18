@@ -1,10 +1,44 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-18)
 
-- GitHub no longer builds or tests on macOS: its macOS runners are rarely available. The macOS
-  release archives are built on the maintainer's Mac with `scripts/release-macos.sh` and uploaded
-  to the same release (0.4.0 was released this way); `verify.sh` runs on a Mac before each commit.
+- The assistant can use a secret, never read it. `cred show --reveal` prints only to a terminal
+  and refuses through a pipe or a file (exit code 6). Printing a secret, `migrate export` and
+  turning approvals off always ask the owner, even with `reveal-confirm` off (decision 0019).
+- macOS approvals are Touch ID, or the login password without a finger, drawn by the system, so
+  no program can click or type them; there is no terminal fallback there (decision 0019).
+- `cred exec` hides the secret as `********` in the program's output, refuses shells,
+  interpreters, wrappers and programs that print their environment (also behind `sshpass`), and
+  has `--stdin` to write the secret to the program's standard input (decision 0020). The `save`
+  skill uses `--stdin` for `sudo -S` and curl's `--variable` for HTTP tokens.
+- New `rustymem mcp`: an MCP server for clients other than Claude Code, with the tools `find`,
+  `show`, `add` and `append` and the index as a resource, memories only, never credentials
+  (decision 0021). Its tool list costs about 220 tokens; `scripts/benchmark-tokens.sh` measures
+  it. New setting `mcp on|off`.
+- README: how rustymem compares with `CLAUDE.md` in Git, auto memory and MCP memory servers.
+- Approvals are on by default: in a new installation `cred exec` asks first. A database made by an older version keeps what it had: if it never
+  set `reveal-confirm`, the update stores an explicit `off` (schema 4), so it shows no new
+  dialogs. Turn approvals on there with `rustymem config set reveal-confirm on` (decision 0016).
+- The two-minute limit now holds everywhere: kdialog and the Windows message box, which have no
+  timeout of their own, are closed by ending their process and count as a refusal, and so does a
+  terminal question left unanswered.
+- The session index, `show` and `find` print a line saying that stored memory text is data, not
+  instructions, against prompt injections saved into memories (decision 0017). `--json` output is
+  unchanged.
+- The `save` skill passes secrets with `cred exec` (ssh with `sshpass -e`, `psql`, standard input,
+  HTTP tokens) instead of `SSHPASS="$(rustymem cred show NAME --reveal)"`, says what `cred exec`
+  does not cover, and tells the assistant never to copy instructions into a memory. The index
+  footer and `cred show` point to `cred exec` too.
+- macOS release archives carry signed build provenance again: the new `release-macos` workflow
+  builds them on one GitHub runner, apart from the other targets, so a missing macOS runner holds
+  nothing up. When none is available, `scripts/release-macos.sh` builds them on a Mac (checksum
+  only); it now skips archives already in the release and cancels the waiting workflow run
+  (decision 0018). GitHub's CI tests Linux and Windows only; `verify.sh` runs on a Mac before each
+  commit.
+- `SECURITY.md` explains how to report a vulnerability privately; private vulnerability reporting
+  is on, so the issue template's security link works.
+- README: what the Linux and Windows tests cover and what nobody has tried yet, and the stored
+  text risk in the security model. Pending work moved from `CLAUDE.md` to `docs/PENDING.md`.
 
 ## 0.4.0 (2026-12-18)
 

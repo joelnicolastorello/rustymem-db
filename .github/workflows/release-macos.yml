@@ -1,0 +1,67 @@
+name: release-macos
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version tag whose macOS archives to build, such as v0.5.0
+        required: true
+
+permissions:
+  contents: write
+  # Signed build provenance: anyone can check an asset with `gh attestation verify`.
+  id-token: write
+  attestations: write
+
+jobs:
+  # Builds both macOS archives on one runner, attests them and adds them to the release of the
+  # tag. It runs apart from release.yml because GitHub's macOS runners are often unavailable: a
+  # run that waits for one holds nothing else up. When none comes, cancel the run and build the
+  # archives on a Mac with scripts/release-macos.sh (they then carry the checksum only).
+  build:
+    name: build (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check the tag
+        run: |
+          case "$TAG" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "not a version tag: $TAG"; exit 1 ;;
+          esac
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Install pinned toolchain
+        run: rustup show
+      - name: Build and package
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            rustup target add "$target"
+            cargo build --release --locked -p rustymem-db --target "$target"
+            asset="rustymem-$target.tar.gz"
+            tar -czf "$asset" -C "target/$target/release" rustymem -C "$GITHUB_WORKSPACE/scripts" rekey-keychain-macos.sh
+            shasum -a 256 "$asset" | cut -d ' ' -f 1 > "$asset.sha256"
+          done
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: rustymem-*-apple-darwin.tar.gz
+
+      # release.yml creates the release; this waits up to ten minutes for it and never replaces an
+      # archive already uploaded, for example one built with scripts/release-macos.sh.
+      - name: Upload release assets
+        run: |
+          for attempt in $(seq 1 60); do
+            gh release view "$TAG" > /dev/null 2>&1 && break
+            sleep 10
+          done
+          gh release upload "$TAG" rustymem-*-apple-darwin.tar.gz rustymem-*-apple-darwin.tar.gz.sha256

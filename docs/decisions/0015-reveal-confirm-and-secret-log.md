@@ -37,3 +37,8 @@ database (turn the setting off, delete log rows), point `--db` at a database of 
 Linux Secret Service directly while it is unlocked, or click the dialog with desktop-control
 tools. The macOS keychain still asks for the login password when another program reads a
 rustymem item.
+
+Changed in 0.5.0: approvals are on by default for new databases (decision 0016), and the two
+minutes hold on every system. A dialog program still open then is killed and counts as a refusal
+(kdialog and the Windows message box have no timeout of their own; osascript and zenity also close
+by themselves), and the terminal question refuses after two minutes too.

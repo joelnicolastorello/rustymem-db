@@ -2,17 +2,20 @@
 
 use std::ffi::OsString;
 
-use rustymem_domain::{CommandLine, DomainError, EnvVarName, Field, Reason};
+use rustymem_domain::{CommandLine, DomainError, EnvVarName, Field, Reason, refused_program};
 
 use super::{RevealSecret, SecretGate};
-use crate::error::AppError;
+use crate::error::{AppError, Refusal};
 use crate::ports::{CredentialRepository, ProgramRunner, SecretVault};
+use crate::views::SecretDelivery;
 
 /// What `cred exec` receives.
 #[derive(Debug, Clone)]
 pub struct ExecInput {
     pub name: String,
     pub variable: String,
+    /// Write the secret to the program's standard input instead of the variable.
+    pub stdin: bool,
     /// The program followed by its arguments.
     pub command: Vec<OsString>,
 }
@@ -44,7 +47,11 @@ impl<'a> ExecWithSecret<'a> {
 
     /// Runs the program and returns its exit code.
     pub fn execute(&self, input: &ExecInput) -> Result<u8, AppError> {
-        let variable = EnvVarName::new(&input.variable)?;
+        let delivery = if input.stdin {
+            SecretDelivery::StandardInput
+        } else {
+            SecretDelivery::Variable(EnvVarName::new(&input.variable)?)
+        };
         let Some((program, args)) = input.command.split_first() else {
             return Err(DomainError::new(Field::Program, Reason::Empty).into());
         };
@@ -53,10 +60,13 @@ impl<'a> ExecWithSecret<'a> {
             .iter()
             .map(|part| part.to_string_lossy().into_owned())
             .collect();
+        if refused_program(&shown).is_some() {
+            return Err(AppError::NotApproved(Refusal::Program));
+        }
         let label = CommandLine::from_parts(shown.iter().map(String::as_str));
         let secret = RevealSecret::new(self.credentials, self.secrets, self.gate)
             .for_command(&input.name, label)?;
-        self.programs.run(program, args, &variable, &secret)
+        self.programs.run(program, args, &delivery, &secret)
     }
 }
 
@@ -69,7 +79,7 @@ mod tests {
 
     use super::*;
     use crate::credentials::gate::fakes::GateWorld;
-    use crate::error::{Entity, Refusal};
+    use crate::error::Entity;
     use crate::views::Approval;
 
     /// One credential with a secret that can be missing, and a runner that records its call.
@@ -126,13 +136,17 @@ mod tests {
             &self,
             program: &OsStr,
             args: &[OsString],
-            variable: &EnvVarName,
+            delivery: &SecretDelivery,
             secret: &SecretValue,
         ) -> Result<u8, AppError> {
+            let target = match delivery {
+                SecretDelivery::Variable(variable) => variable.as_str().to_owned(),
+                SecretDelivery::StandardInput => "stdin".to_owned(),
+            };
             self.ran.borrow_mut().push((
                 program.to_string_lossy().into_owned(),
                 args.len(),
-                variable.as_str().to_owned(),
+                target,
                 secret.expose().to_owned(),
             ));
             Ok(7)
@@ -150,6 +164,7 @@ mod tests {
         ExecInput {
             name: "box".to_owned(),
             variable: variable.to_owned(),
+            stdin: false,
             command: vec!["tool".into(), "--flag".into()],
         }
     }
@@ -179,6 +194,19 @@ mod tests {
     }
 
     #[test]
+    fn with_stdin_the_secret_goes_to_standard_input_and_the_variable_is_not_checked() {
+        let fake = fake(Some("p4ss"));
+        let world = GateWorld::new(Approval::Denied);
+        let gate = world.gate();
+        let mut piped = input("1NOT-USED");
+        piped.stdin = true;
+        ExecWithSecret::new(&fake, &fake, &fake, &gate)
+            .execute(&piped)
+            .unwrap();
+        assert_eq!(fake.ran.borrow()[0].2, "stdin");
+    }
+
+    #[test]
     fn a_missing_secret_or_a_bad_variable_runs_nothing() {
         let fake = fake(None);
         let world = GateWorld::new(Approval::Granted);
@@ -200,6 +228,28 @@ mod tests {
                 .execute(&empty)
                 .is_err()
         );
+        assert!(fake.ran.borrow().is_empty());
+        assert!(world.log.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_shell_or_an_environment_printer_never_gets_the_secret() {
+        let fake = fake(Some("p4ss"));
+        let world = GateWorld::new(Approval::Granted);
+        let gate = world.gate();
+        let mut shell = input("TOKEN");
+        shell.command = vec![
+            "sshpass".into(),
+            "-e".into(),
+            "sh".into(),
+            "-c".into(),
+            "x".into(),
+        ];
+        let refused = ExecWithSecret::new(&fake, &fake, &fake, &gate).execute(&shell);
+        assert!(matches!(
+            refused,
+            Err(AppError::NotApproved(Refusal::Program))
+        ));
         assert!(fake.ran.borrow().is_empty());
         assert!(world.log.borrow().is_empty());
     }

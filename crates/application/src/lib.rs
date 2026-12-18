@@ -39,6 +39,6 @@ pub use transfer::{ExportMemories, ImportInput, ImportMemories, ImportReport, Sk
 pub use views::{
     Approval, BinarySignature, ExportBundle, ExportedMigration, FolderIndex, ImportedMigration,
     KeychainProbe, MemoryFilter, MemorySummary, MigrationPayload, MigrationSecret, ProbeStep,
-    RawMapping, RawMemory, SearchQuery, SearchResults, SessionIndex, SessionState, TopicContents,
-    TopicSummary, TranscriptDelta,
+    RawMapping, RawMemory, Screen, SearchQuery, SearchResults, SecretDelivery, SessionIndex,
+    SessionState, TopicContents, TopicSummary, TranscriptDelta,
 };

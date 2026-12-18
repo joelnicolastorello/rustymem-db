@@ -4,15 +4,16 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use rustymem_domain::{
-    Credential, CredentialName, DailyBackupName, Description, EnvVarName, Memory, MemoryName,
-    Passphrase, ResultLimit, SecretRequest, SecretUse, SecretValue, SessionId, SettingKey,
-    Settings, Timestamp, TopicName,
+    Credential, CredentialName, DailyBackupName, Description, Memory, MemoryName, Passphrase,
+    ResultLimit, SecretRequest, SecretUse, SecretValue, SessionId, SettingKey, Settings, Timestamp,
+    TopicName,
 };
 
 use crate::error::AppError;
 use crate::views::{
     Approval, BinarySignature, ExportBundle, MemoryFilter, MemorySummary, MigrationPayload,
-    RawMapping, RawMemory, SearchQuery, SearchResults, SessionState, TopicSummary, TranscriptDelta,
+    RawMapping, RawMemory, SearchQuery, SearchResults, SecretDelivery, SessionState, TopicSummary,
+    TranscriptDelta,
 };
 
 /// Stored memories.
@@ -78,13 +79,14 @@ pub trait SecretVault {
 
 /// Starts programs for `cred exec`.
 pub trait ProgramRunner {
-    /// Runs a program with the secret in one environment variable, sharing standard input,
-    /// output and error; returns its exit code (128 plus the signal when a signal ended it).
+    /// Runs a program with the secret in one environment variable or on its standard input;
+    /// its output reaches ours with the secret hidden. Returns its exit code (128 plus the
+    /// signal when a signal ended it).
     fn run(
         &self,
         program: &OsStr,
         args: &[OsString],
-        variable: &EnvVarName,
+        delivery: &SecretDelivery,
         secret: &SecretValue,
     ) -> Result<u8, AppError>;
 }

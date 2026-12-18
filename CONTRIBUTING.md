@@ -6,8 +6,8 @@ has the details and [docs/decisions](docs/decisions) explains why things are the
 ## Before you start
 
 - Open an issue first for anything bigger than a fix, so we agree on the shape before you write it.
-- Security problems go through a private report (Security tab of the repository), never a public
-  issue.
+- Security problems go through a private report, as [SECURITY.md](SECURITY.md) explains, never a
+  public issue.
 - Everything in the repository is in English: code, comments, docs and messages.
 
 ## Build and check
@@ -22,7 +22,9 @@ cargo-deny, cargo-audit, cargo-machete and the docs. A pull request is ready whe
 ignoring it. The toolchain is pinned in `rust-toolchain.toml`.
 
 The tests never touch your real memory or your real keychain: each one uses a throwaway database,
-and tests that need approvals set `RUSTYMEM_APPROVAL=none`.
+and every command-line test runs with `RUSTYMEM_APPROVAL=none`, so no test ever opens a dialog.
+The dialog adapters are tested with stand-in programs (`sh`, `osascript` and PowerShell scripts
+that show nothing).
 
 ## The layers in five minutes
 

@@ -55,4 +55,10 @@ pub enum Refusal {
     Denied,
     /// There was no terminal and no dialog to ask with.
     NoPrompt,
+    /// `cred show --reveal` whose output does not go to a terminal, where an assistant or another
+    /// program would read it.
+    NotTerminal,
+    /// `cred exec` with a program that would print the secret or run code given on the command
+    /// line (a shell, an interpreter or an environment printer).
+    Program,
 }

@@ -28,17 +28,24 @@
    `DatabaseBackup::restore` (integrity and schema checks, SQLite backup API, migrations) and then
    stores every secret.
 6. Every secret that leaves the keychain (`cred show --reveal`, `cred exec`, `migrate export`)
-   and the change that turns approvals off pass `SecretGate`. It reads `reveal-confirm`, asks the
-   `Approver` port when it is on (`SystemApprover`: a system dialog, else the terminal, else
-   refused) and writes the request and its outcome through `SecretUseLog` before anything is
-   handed out (decision 0015).
-7. Errors are an enum per layer; presentation maps each one to a message and an exit code.
+   and the change that turns approvals off pass `SecretGate`. It reads `reveal-confirm` (on by
+   default, decision 0016) and asks the `Approver` port when it is on or the action always asks
+   (printing, export, turning approvals off). `SystemApprover` asks on macOS with Touch ID or the
+   login password (`approval/owner.rs`, LocalAuthentication) and nothing else; elsewhere with a
+   system dialog, else the terminal, else refused. Two minutes without an answer refuse. The gate
+   writes the request and its outcome through `SecretUseLog` before anything is handed out
+   (decisions 0015 and 0019). `RevealSecret` refuses output that is not a terminal; `ExecWithSecret`
+   refuses shells and other programs listed in `domain::exec_policy`, and `ChildPrograms` passes
+   the program's output through a masker that hides the secret (decision 0020).
+7. `rustymem mcp` (`presentation/src/mcp/`) serves memories over MCP with a port set that has no
+   credential, keychain or program port (decision 0021).
+8. Errors are an enum per layer; presentation maps each one to a message and an exit code.
 
 ## Storage
 
 Schema migrations run by `PRAGMA user_version`. Tables are `STRICT` with `CHECK` constraints;
 FTS5 external-content tables are kept in step by triggers. WAL mode, foreign keys on, 5 s busy
-timeout. Schema 2 added the read count and last read moment of memories; schema 3 added `secret_uses`, the log of requests for secrets (newest 1000 kept). The file is created with mode 0600 on Unix. Backups use `VACUUM INTO` a hidden
+timeout. Schema 2 added the read count and last read moment of memories; schema 3 added `secret_uses`, the log of requests for secrets (newest 1000 kept); schema 4 stores an explicit `reveal-confirm off` in a database made by an older version, and a new database skips that migration (decision 0016). The file is created with mode 0600 on Unix. Backups use `VACUUM INTO` a hidden
 temporary file, restricted to the user and then renamed, so a copy cut short never takes the
 final name. `restore` writes the image into a private temporary file, checks it read-only
 (`integrity_check`, a schema version this build supports) and copies it over the database file

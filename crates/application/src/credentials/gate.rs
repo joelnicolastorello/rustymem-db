@@ -31,16 +31,20 @@ impl<'a> SecretGate<'a> {
         }
     }
 
-    /// Lets the request through, asking first when approvals are on; logs it either way. A log
-    /// that cannot be written stops the request, so nothing is handed out unrecorded.
+    /// Lets the request through, asking first when approvals are on or the action always asks;
+    /// logs it either way. A log that cannot be written stops the request, so nothing is handed
+    /// out unrecorded.
     pub(crate) fn admit(&self, request: SecretRequest) -> Result<(), AppError> {
-        let outcome = match self.settings.load()?.reveal_confirm {
-            RevealConfirm::Off => SecretOutcome::Given,
-            RevealConfirm::On => match self.approver.ask(&request) {
+        let asks = request.action.always_asks()
+            || self.settings.load()?.reveal_confirm == RevealConfirm::On;
+        let outcome = if asks {
+            match self.approver.ask(&request) {
                 Approval::Granted => SecretOutcome::Approved,
                 Approval::Denied => SecretOutcome::Denied,
                 Approval::Unavailable => SecretOutcome::NoPrompt,
-            },
+            }
+        } else {
+            SecretOutcome::Given
         };
         self.log.record(&SecretUse {
             at: self.clock.now(),
@@ -77,23 +81,21 @@ pub(crate) mod fakes {
     impl GateWorld {
         /// Approvals off; the approver would answer `answer` if asked.
         pub(crate) fn new(answer: Approval) -> Self {
+            let off = Settings::default()
+                .with(SettingKey::RevealConfirm, "off")
+                .unwrap();
             Self {
-                settings: RefCell::new(Settings::default()),
+                settings: RefCell::new(off),
                 answer,
                 asked: Cell::new(0),
                 log: RefCell::new(Vec::new()),
             }
         }
 
-        /// Approvals on; the approver answers `answer`.
+        /// Approvals on, as in a new installation; the approver answers `answer`.
         pub(crate) fn confirming(answer: Approval) -> Self {
             let world = Self::new(answer);
-            let on = world
-                .settings
-                .borrow()
-                .with(SettingKey::RevealConfirm, "on")
-                .unwrap();
-            *world.settings.borrow_mut() = on;
+            *world.settings.borrow_mut() = Settings::default();
             world
         }
 
@@ -162,13 +164,32 @@ mod tests {
         }
     }
 
+    fn exec_request() -> SecretRequest {
+        SecretRequest {
+            action: SecretAction::Exec,
+            ..request()
+        }
+    }
+
     #[test]
-    fn with_approvals_off_nobody_is_asked_and_the_use_is_logged() {
+    fn with_approvals_off_a_program_gets_it_unasked_and_the_use_is_logged() {
         let world = GateWorld::new(Approval::Denied);
-        world.gate().admit(request()).unwrap();
+        world.gate().admit(exec_request()).unwrap();
         assert_eq!(world.asked.get(), 0);
         assert_eq!(world.outcomes(), ["given"]);
         assert_eq!(world.log.borrow()[0].at.unix_seconds(), 42);
+    }
+
+    #[test]
+    fn printing_a_secret_asks_the_owner_even_with_approvals_off() {
+        let world = GateWorld::new(Approval::Denied);
+        let refused = world.gate().admit(request());
+        assert!(matches!(
+            refused,
+            Err(AppError::NotApproved(Refusal::Denied))
+        ));
+        assert_eq!(world.asked.get(), 1);
+        assert_eq!(world.outcomes(), ["denied"]);
     }
 
     #[test]

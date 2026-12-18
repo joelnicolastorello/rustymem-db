@@ -3,6 +3,7 @@
 mod cli;
 mod commands;
 mod hooks;
+mod mcp;
 mod messages;
 mod render;
 mod views;
@@ -11,5 +12,5 @@ pub use cli::{Cli, parse};
 pub use commands::{Environment, Services, fail_startup, run};
 pub use messages::{
     APPROVAL_ALLOW, APPROVAL_DENY, APPROVAL_TERMINAL_HINT, APPROVAL_TITLE, APPROVAL_YES, NO_HOME,
-    approval_question,
+    approval_question, owner_reason,
 };

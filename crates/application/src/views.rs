@@ -4,8 +4,9 @@ use std::fmt;
 use std::path::PathBuf;
 
 use rustymem_domain::{
-    Activity, Credential, CredentialName, Description, IndexBudget, Memory, MemoryKind, MemoryName,
-    Pin, ResultLimit, SearchText, SecretValue, SessionProgress, Status, Timestamp, TopicName,
+    Activity, Credential, CredentialName, Description, EnvVarName, IndexBudget, Memory, MemoryKind,
+    MemoryName, Pin, ResultLimit, SearchText, SecretValue, SessionProgress, Status, Timestamp,
+    TopicName,
 };
 
 /// One line of a memory listing.
@@ -194,6 +195,24 @@ pub struct ImportedMigration {
     pub database_bytes: usize,
     /// Where the previous database was copied, when `--replace` replaced one.
     pub safety_copy: Option<PathBuf>,
+}
+
+/// How `cred exec` hands the secret to the program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretDelivery {
+    /// In one environment variable.
+    Variable(EnvVarName),
+    /// On standard input, followed by a newline; the program reads nothing else there.
+    StandardInput,
+}
+
+/// Where `cred show --reveal` would print the secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    /// Standard input and output are a terminal: a person reads it.
+    Terminal,
+    /// The output goes to a pipe or a file, where an assistant or a program would read it.
+    Captured,
 }
 
 /// The answer to a request for a secret.

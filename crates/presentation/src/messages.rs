@@ -6,24 +6,27 @@ use rustymem_application::{
 };
 use rustymem_domain::{DomainError, Field, Reason};
 
+mod index;
+pub(crate) mod mcp;
 mod secrets;
 
+pub(crate) use index::{
+    INDEX_ELLIPSIS, INDEX_FOOTER, INDEX_PINNED, INDEX_TOPICS, STORED_TEXT_NOTE, index_header,
+    index_here, index_more, index_over_budget,
+};
 pub use secrets::{
     APPROVAL_ALLOW, APPROVAL_DENY, APPROVAL_TERMINAL_HINT, APPROVAL_TITLE, APPROVAL_YES,
-    approval_question,
+    approval_question, owner_reason,
 };
 pub(crate) use secrets::{not_approved, secret_use_line};
 
 /// Exit codes, shown after the help.
 pub(crate) const EXIT_CODES: &str = "Exit codes: 0 ok, 1 failure, 2 usage, 3 not found, 4 already exists, 5 invalid value or unusable migration bundle, 6 secret not approved.";
 
-pub(crate) const INDEX_PINNED: &str = "Pinned:";
-pub(crate) const INDEX_TOPICS: &str = "Topics:";
-pub(crate) const INDEX_ELLIPSIS: &str = "\u{2026}";
-pub(crate) const INDEX_FOOTER: &str = "Use: rustymem find <words> | show <name>... | topics show <topic> | cred show <name> [--reveal]. Save with skill rustymem-db:save (add/append).";
 pub(crate) const NO_MATCHES: &str = "No matches. Try other words or `rustymem topics`.";
 pub(crate) const NOTHING_LISTED: &str = "Nothing to list.";
-pub(crate) const SECRET_STORED: &str = "in keychain (--reveal prints it)";
+pub(crate) const SECRET_STORED: &str =
+    "in keychain (cred exec passes it to a program; --reveal prints it)";
 pub(crate) const SECRET_ABSENT: &str = "none";
 const KEYCHAIN_OK: &str = "keychain: ok (store, read and delete)";
 const SANDBOX_HINT: &str = "the system keychain may be out of reach from this sandbox; run this command outside the sandbox";
@@ -39,30 +42,6 @@ pub(crate) const AUTOSAVE_REMINDER: &str = "rustymem: the last stretch of work s
 
 /// Nudge added to the index after a compaction that followed work without saving.
 pub(crate) const AUTOSAVE_AFTER_COMPACTION: &str = "\nrustymem: the context was just compacted after work that saved nothing to memory. If the summary above holds durable facts not stored yet, save them now following skill rustymem-db:save; otherwise ignore this note.\n";
-
-/// First line of the session index.
-pub(crate) fn index_header(memories: u32, topics: usize) -> String {
-    format!(
-        "rustymem memory: {memories} memories in {topics} topics. Look things up here before asking the user."
-    )
-}
-
-/// Names kept under the topic of the working folder.
-pub(crate) fn index_here(topic: &str, names: &str) -> String {
-    format!("Here ({topic}): {names}")
-}
-
-/// Line that tells how many index lines did not fit.
-pub(crate) fn index_more(hidden: usize) -> String {
-    format!("(+{hidden} more lines: rustymem list --pinned / rustymem topics)")
-}
-
-/// Line that warns that the pinned memories alone exceed the index budget.
-pub(crate) fn index_over_budget(used: usize, budget: usize) -> String {
-    format!(
-        "(Pinned memories alone take {used} of the {budget} characters of the index budget: unpin some with `rustymem edit NAME --unpin` or raise it with `rustymem config set index-budget N`.)"
-    )
-}
 
 /// What the session start hook prints when memory cannot be read.
 pub(crate) fn memory_unavailable(detail: &str) -> String {
@@ -356,7 +335,7 @@ fn field_name(field: Field) -> &'static str {
         Field::ResultLimit => "limit",
         Field::UnusedDays => "days",
         Field::SettingKey => {
-            "setting (autosave, autosave-threshold, autosave-limit, index-budget, backup-dir, backup-keep)"
+            "setting (autosave, autosave-threshold, autosave-limit, index-budget, backup-dir, backup-keep, reveal-confirm, mcp)"
         }
         Field::SettingValue => "setting value",
         Field::BackupFile => "backup file name",

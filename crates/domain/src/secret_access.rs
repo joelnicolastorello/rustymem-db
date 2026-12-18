@@ -9,11 +9,12 @@ const COMMAND_MAX: usize = 200;
 /// How many entries the secret log keeps; older ones are dropped.
 pub const SECRET_LOG_KEEP: u32 = 1000;
 
-/// Whether every secret handed out needs the user's approval first.
+/// Whether every secret handed out needs the user's approval first; on unless the user turns it
+/// off (a database made before 0.5.0 keeps the `off` it had, decision 0016).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RevealConfirm {
-    #[default]
     Off,
+    #[default]
     On,
 }
 
@@ -51,6 +52,13 @@ pub enum SecretAction {
 }
 
 impl SecretAction {
+    /// Whether the owner must approve the action even with `reveal-confirm` off: printing a
+    /// secret, sealing every secret into a bundle and turning approvals off always ask.
+    #[must_use]
+    pub const fn always_asks(self) -> bool {
+        !matches!(self, Self::Exec)
+    }
+
     /// Every action, for parsing.
     const ALL: [Self; 4] = [
         Self::Reveal,
@@ -213,7 +221,7 @@ mod tests {
         }
         assert!(SecretAction::parse("steal").is_err());
         assert!(RevealConfirm::parse("maybe").is_err());
-        assert_eq!(RevealConfirm::default(), RevealConfirm::Off);
+        assert_eq!(RevealConfirm::default(), RevealConfirm::On);
     }
 
     #[test]

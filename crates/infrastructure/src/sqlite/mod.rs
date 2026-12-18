@@ -17,11 +17,15 @@ use std::path::Path;
 use rusqlite::Connection;
 use rustymem_application::AppError;
 
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     include_str!("schema/0001_initial.sql"),
     include_str!("schema/0002_read_counts.sql"),
     include_str!("schema/0003_secret_uses.sql"),
+    include_str!("schema/0004_keep_reveal_confirm.sql"),
 ];
+/// Versions whose migration only keeps what a database made by an older version did: a new
+/// database takes the version without running it.
+const UPGRADE_ONLY: [usize; 1] = [4];
 const BUSY_TIMEOUT_MS: i64 = 5_000;
 
 /// The database; it implements every storage port.
@@ -73,13 +77,17 @@ impl SqliteStore {
         Ok(store)
     }
 
-    // Runs each migration newer than the stored version in its own transaction.
+    // Runs each migration newer than the stored version in its own transaction; a new database
+    // (version 0) skips the upgrade-only ones.
     fn migrate(&self) -> Result<(), AppError> {
         let current = usize::try_from(self.schema_version()?).map_err(|_| corrupt("version"))?;
         for (index, sql) in MIGRATIONS.iter().enumerate().skip(current) {
+            let version = index + 1;
             let transaction = self.connection.unchecked_transaction().map_err(storage)?;
-            transaction.execute_batch(sql).map_err(storage)?;
-            let version = i64::try_from(index + 1).map_err(|_| corrupt("version"))?;
+            if current > 0 || !UPGRADE_ONLY.contains(&version) {
+                transaction.execute_batch(sql).map_err(storage)?;
+            }
+            let version = i64::try_from(version).map_err(|_| corrupt("version"))?;
             transaction
                 .pragma_update(None, "user_version", version)
                 .map_err(storage)?;
@@ -175,7 +183,8 @@ mod tests {
         .unwrap();
         drop(old);
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 3);
+        assert_eq!(store.schema_version().unwrap(), 4);
+        assert_eq!(reveal_confirm(&store), Some("off".to_owned()));
         let name = MemoryName::new("old-note").unwrap();
         assert_eq!(
             store.find(&name).unwrap().unwrap().body.as_str(),
@@ -199,5 +208,43 @@ mod tests {
             )
             .unwrap();
         assert_eq!(hits, 1);
+    }
+
+    /// The stored `reveal-confirm` row, if any.
+    fn reveal_confirm(store: &SqliteStore) -> Option<String> {
+        store
+            .connection
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'reveal-confirm'",
+                [],
+                |row| row.get(0),
+            )
+            .ok()
+    }
+
+    #[test]
+    fn a_new_database_asks_before_secrets_and_an_old_one_keeps_its_choice() {
+        use rustymem_application::SettingsRepository;
+        use rustymem_domain::RevealConfirm;
+
+        let fresh = SqliteStore::open_in_memory().unwrap();
+        assert_eq!(fresh.schema_version().unwrap(), 4);
+        assert_eq!(reveal_confirm(&fresh), None);
+        assert_eq!(fresh.load().unwrap().reveal_confirm, RevealConfirm::On);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.db");
+        let old = Connection::open(&path).unwrap();
+        for sql in &MIGRATIONS[..3] {
+            old.execute_batch(sql).unwrap();
+        }
+        old.execute_batch(
+            "INSERT INTO settings (key, value) VALUES ('reveal-confirm', 'on');
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+        drop(old);
+        let chosen = SqliteStore::open(&path).unwrap();
+        assert_eq!(reveal_confirm(&chosen), Some("on".to_owned()));
     }
 }

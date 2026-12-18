@@ -1,7 +1,7 @@
 #!/bin/sh
 # Measures what each session start loads for 50, 200 and 500 synthetic memories:
 # Claude Code auto memory (MEMORY.md, one line per memory, first 200 lines or 25 KB),
-# everything kept in one CLAUDE.md, and the rustymem index.
+# everything kept in one CLAUDE.md, and the rustymem index; then what the MCP mode adds.
 # Usage: sh scripts/benchmark-tokens.sh [path/to/rustymem]
 # Tokens are estimated as bytes / 4; the corpus is deterministic, so runs are comparable.
 set -eu
@@ -73,3 +73,13 @@ echo "| ---: | ---: | ---: | ---: | ---: |"
 for size in 50 200 500; do
     measure "$size"
 done
+
+# MCP mode: the client puts the tool list in context every session, whatever the size of the store.
+db="$WORK/mcp.db"
+reply=$(printf '%s\n%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"benchmark","version":"1"}}}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' |
+    RUSTYMEM_DB="$db" "$RUSTYMEM" mcp | sed -n 2p)
+listed=$(printf '%s' "$reply" | chars)
+echo
+echo "MCP mode (rustymem mcp): the tools/list reply is $listed bytes (~$(tokens "$listed") tokens) per session; the index resource, when a client reads it, is the rustymem index above."

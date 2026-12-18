@@ -15,11 +15,12 @@ pub enum SettingKey {
     BackupDir,
     BackupKeep,
     RevealConfirm,
+    Mcp,
 }
 
 impl SettingKey {
     /// Every setting, in display order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Autosave,
         Self::AutosaveThreshold,
         Self::AutosaveLimit,
@@ -27,6 +28,7 @@ impl SettingKey {
         Self::BackupDir,
         Self::BackupKeep,
         Self::RevealConfirm,
+        Self::Mcp,
     ];
 
     /// Parses a setting name.
@@ -48,6 +50,7 @@ impl SettingKey {
             Self::BackupDir => "backup-dir",
             Self::BackupKeep => "backup-keep",
             Self::RevealConfirm => "reveal-confirm",
+            Self::Mcp => "mcp",
         }
     }
 }
@@ -76,6 +79,15 @@ impl IndexBudget {
     }
 }
 
+// Parses `on` or `off`.
+fn parse_switch(raw: &str) -> Result<bool, DomainError> {
+    match raw.trim() {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(DomainError::new(Field::SettingValue, Reason::Unknown)),
+    }
+}
+
 /// Every setting with its current value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -83,17 +95,20 @@ pub struct Settings {
     pub index_budget: IndexBudget,
     pub backup: BackupPolicy,
     pub reveal_confirm: RevealConfirm,
+    /// Whether `rustymem mcp` may serve memories.
+    pub mcp: bool,
 }
 
 impl Default for Settings {
-    // Autosave on, a 3000-character index (about 800 tokens), no automatic backups and no
-    // approval before handing out secrets.
+    // Autosave on, a 3000-character index (about 800 tokens), no automatic backups and an
+    // approval before each secret is handed out.
     fn default() -> Self {
         Self {
             autosave: AutosavePolicy::default(),
             index_budget: IndexBudget(3000),
             backup: BackupPolicy::default(),
-            reveal_confirm: RevealConfirm::Off,
+            reveal_confirm: RevealConfirm::On,
+            mcp: true,
         }
     }
 }
@@ -112,6 +127,7 @@ impl Settings {
             SettingKey::BackupDir => changed.backup.dir = BackupDir::parse(raw)?,
             SettingKey::BackupKeep => changed.backup.keep = BackupKeep::parse(raw)?,
             SettingKey::RevealConfirm => changed.reveal_confirm = RevealConfirm::parse(raw)?,
+            SettingKey::Mcp => changed.mcp = parse_switch(raw)?,
         }
         Ok(changed)
     }
@@ -127,6 +143,7 @@ impl Settings {
             SettingKey::BackupDir => self.backup.dir.as_str().to_owned(),
             SettingKey::BackupKeep => self.backup.keep.get().to_string(),
             SettingKey::RevealConfirm => self.reveal_confirm.as_str().to_owned(),
+            SettingKey::Mcp => if self.mcp { "on" } else { "off" }.to_owned(),
         }
     }
 }
@@ -161,5 +178,15 @@ mod tests {
                 .is_err()
         );
         assert!(SettingKey::parse("colour").is_err());
+    }
+
+    #[test]
+    fn mcp_is_on_by_default_and_switches_by_name() {
+        let settings = Settings::default();
+        assert!(settings.mcp);
+        let off = settings.with(SettingKey::Mcp, "off").unwrap();
+        assert!(!off.mcp);
+        assert_eq!(off.value_of(SettingKey::Mcp), "off");
+        assert!(settings.with(SettingKey::Mcp, "maybe").is_err());
     }
 }

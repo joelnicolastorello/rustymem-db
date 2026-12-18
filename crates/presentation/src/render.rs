@@ -206,12 +206,13 @@ fn credential_line(credential: &Credential) -> String {
     )
 }
 
-/// Search hits, memories first.
+/// Search hits, memories first, after the note that stored text is data.
 pub(crate) fn results(results: &SearchResults) -> String {
     if results.memories.is_empty() && results.credentials.is_empty() {
         return format!("{}\n", messages::NO_MATCHES);
     }
-    let mut text: String = results.memories.iter().map(summary_line).collect();
+    let mut text = format!("{}\n", messages::STORED_TEXT_NOTE);
+    text.extend(results.memories.iter().map(summary_line));
     text.extend(results.credentials.iter().map(credential_line));
     text
 }
@@ -224,7 +225,8 @@ pub(crate) fn summaries(memories: &[MemorySummary]) -> String {
     memories.iter().map(summary_line).collect()
 }
 
-/// Whole memories, each with a heading line and its description.
+/// Whole memories, each with a heading line and its description, after the note that stored
+/// text is data.
 pub(crate) fn memories(memories: &[Memory]) -> String {
     let parts: Vec<String> = memories
         .iter()
@@ -250,7 +252,7 @@ pub(crate) fn memories(memories: &[Memory]) -> String {
             )
         })
         .collect();
-    parts.join("\n")
+    format!("{}\n{}", messages::STORED_TEXT_NOTE, parts.join("\n"))
 }
 
 /// Every topic.

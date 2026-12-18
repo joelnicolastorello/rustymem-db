@@ -10,7 +10,7 @@ use rustymem_infrastructure::{
 };
 use rustymem_presentation::{
     APPROVAL_ALLOW, APPROVAL_DENY, APPROVAL_TERMINAL_HINT, APPROVAL_TITLE, APPROVAL_YES,
-    Environment, NO_HOME, Services, approval_question, fail_startup, parse, run,
+    Environment, NO_HOME, Services, approval_question, fail_startup, owner_reason, parse, run,
 };
 
 const KEYCHAIN_SERVICE: &str = "rustymem-db";
@@ -79,6 +79,7 @@ fn approver() -> SystemApprover {
         question: approval_question,
         terminal_hint: APPROVAL_TERMINAL_HINT,
         terminal_yes: APPROVAL_YES,
+        owner_reason,
     };
     SystemApprover::new(wording, approval_channels())
 }

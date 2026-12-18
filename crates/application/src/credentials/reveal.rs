@@ -6,8 +6,9 @@ use rustymem_domain::{
 
 use super::SecretGate;
 use super::find_existing;
-use crate::error::{AppError, Entity};
+use crate::error::{AppError, Entity, Refusal};
 use crate::ports::{CredentialRepository, SecretVault};
+use crate::views::Screen;
 
 /// Reads one secret from the keychain after the gate lets the request through.
 pub struct RevealSecret<'a> {
@@ -31,8 +32,12 @@ impl<'a> RevealSecret<'a> {
         }
     }
 
-    /// The secret for `cred show --reveal`.
-    pub fn execute(&self, name: &str) -> Result<SecretValue, AppError> {
+    /// The secret for `cred show --reveal`: only to a terminal, where a person reads it, and
+    /// only after the owner approves; an assistant reads a pipe, so it never gets one this way.
+    pub fn execute(&self, name: &str, screen: Screen) -> Result<SecretValue, AppError> {
+        if screen == Screen::Captured {
+            return Err(AppError::NotApproved(Refusal::NotTerminal));
+        }
         self.release(name, SecretAction::Reveal, None)
     }
 

@@ -22,5 +22,8 @@ getrandom.workspace = true
 zeroize.workspace = true
 serde.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+robius-authentication = "0.3.1"
+
 [lints]
 workspace = true

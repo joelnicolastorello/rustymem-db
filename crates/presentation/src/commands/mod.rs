@@ -16,6 +16,7 @@ use rustymem_application::{
 };
 
 use crate::cli::{Cli, Command, CredAction, HookEvent};
+use crate::mcp::McpPorts;
 use crate::{hooks, messages};
 
 const MAX_STDIN_BYTES: u64 = 1024 * 1024;
@@ -64,11 +65,27 @@ pub fn run(cli: &Cli, services: &Services<'_>, environment: &Environment) -> Exi
     if let Command::Hook { event } = &cli.command {
         return hooks::run(*event, services);
     }
+    if let Command::Mcp = &cli.command {
+        return crate::mcp::run(&McpPorts {
+            memories: services.memories,
+            topics: services.topics,
+            search: services.search,
+            settings: services.settings,
+            work: services.work,
+            clock: services.clock,
+        });
+    }
     if let Command::Cred {
-        action: CredAction::Exec { name, env, command },
+        action:
+            CredAction::Exec {
+                name,
+                env,
+                stdin,
+                command,
+            },
     } = &cli.command
     {
-        return match catalog::exec(services, name, env, command) {
+        return match catalog::exec(services, name, env, *stdin, command) {
             Ok(code) => ExitCode::from(code),
             Err(error) => fail(&error, environment),
         };
@@ -143,7 +160,7 @@ fn execute(
         Command::Backup { file } => transfer::backup(services, file),
         Command::Migrate { action } => migrate::run(services, environment, action),
         Command::Doctor => transfer::doctor(services, environment),
-        Command::Hook { .. } => Ok(String::new()),
+        Command::Hook { .. } | Command::Mcp => Ok(String::new()),
     }
 }
 

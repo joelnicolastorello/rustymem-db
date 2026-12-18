@@ -3,9 +3,11 @@
 use std::ffi::OsString;
 use std::path::Path;
 
+use std::io::IsTerminal;
+
 use rustymem_application::{
     AppError, ChangeSetting, CredentialQueries, DescribeTopic, ExecInput, ExecWithSecret,
-    IndexQueries, RemoveCredential, RevealSecret, SaveCredential, SaveCredentialInput,
+    IndexQueries, RemoveCredential, RevealSecret, SaveCredential, SaveCredentialInput, Screen,
     SecretLogQuery, SettingsQuery, TopicQueries,
 };
 use rustymem_domain::SettingKey;
@@ -77,8 +79,13 @@ pub(super) fn credentials(
         CredAction::Add(args) => save_credential(services, args),
         CredAction::Show { name, reveal: true } => {
             let gate = services.gate();
-            let secret =
-                RevealSecret::new(services.credentials, services.secrets, &gate).execute(name)?;
+            let screen = if std::io::stdout().is_terminal() && std::io::stdin().is_terminal() {
+                Screen::Terminal
+            } else {
+                Screen::Captured
+            };
+            let secret = RevealSecret::new(services.credentials, services.secrets, &gate)
+                .execute(name, screen)?;
             Ok(format!("{}\n", secret.expose()))
         }
         CredAction::Show {
@@ -117,16 +124,19 @@ pub(super) fn credentials(
     }
 }
 
-/// `cred exec`: runs a program with the secret in a variable; returns the program's exit code.
+/// `cred exec`: runs a program with the secret in a variable or on its standard input; returns
+/// the program's exit code.
 pub(super) fn exec(
     services: &Services<'_>,
     name: &str,
     variable: &str,
+    stdin: bool,
     command: &[OsString],
 ) -> Result<u8, AppError> {
     let input = ExecInput {
         name: name.to_owned(),
         variable: variable.to_owned(),
+        stdin,
         command: command.to_vec(),
     };
     let gate = services.gate();
