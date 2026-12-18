@@ -1,0 +1,24 @@
+name: Proposal
+description: A new feature or a change in behavior.
+labels: [proposal]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do and why the current commands do not cover it.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: The idea
+      description: How it could work from the command line. Mention the token cost if it adds output to the session index.
+    validations:
+      required: true
+  - type: checkboxes
+    id: secrets
+    attributes:
+      label: Secrets
+      options:
+        - label: This touches credentials or secrets (see the Security model in the README).

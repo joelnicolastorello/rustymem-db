@@ -4,12 +4,19 @@ use std::process::ExitCode;
 
 use rustymem_application::AppError;
 use rustymem_infrastructure::{
-    BackupFiles, BundleFiles, ChildPrograms, CodesignInspector, JsonlTranscripts, KeyringVault,
-    MarkdownFiles, SqliteStore, SystemClock, default_database_path,
+    ApprovalChannels, ApprovalWording, BackupFiles, BundleFiles, ChildPrograms, CodesignInspector,
+    JsonlTranscripts, KeyringVault, MarkdownFiles, SqliteStore, SystemApprover, SystemClock,
+    default_database_path,
 };
-use rustymem_presentation::{Environment, NO_HOME, Services, fail_startup, parse, run};
+use rustymem_presentation::{
+    APPROVAL_ALLOW, APPROVAL_DENY, APPROVAL_TERMINAL_HINT, APPROVAL_TITLE, APPROVAL_YES,
+    Environment, NO_HOME, Services, approval_question, fail_startup, parse, run,
+};
 
 const KEYCHAIN_SERVICE: &str = "rustymem-db";
+/// Set to `none` to refuse every approval without asking; tests use it. It can only make the
+/// gate stricter.
+const APPROVAL_VARIABLE: &str = "RUSTYMEM_APPROVAL";
 
 // Parses the arguments, opens the database and runs the command.
 fn main() -> ExitCode {
@@ -32,6 +39,7 @@ fn main() -> ExitCode {
     };
     let vault = KeyringVault::new(KEYCHAIN_SERVICE);
     let transcripts = JsonlTranscripts::new();
+    let approver = approver();
     let services = Services {
         memories: &store,
         topics: &store,
@@ -50,6 +58,8 @@ fn main() -> ExitCode {
         clock: &SystemClock,
         programs: &ChildPrograms,
         signatures: &CodesignInspector,
+        approver: &approver,
+        secret_log: &store,
     };
     let environment = Environment {
         database: path.display().to_string(),
@@ -58,4 +68,25 @@ fn main() -> ExitCode {
         codex_sandbox: std::env::var_os("CODEX_SANDBOX").is_some(),
     };
     run(&cli, &services, &environment)
+}
+
+// The approver with the texts of the presentation layer.
+fn approver() -> SystemApprover {
+    let wording = ApprovalWording {
+        title: APPROVAL_TITLE,
+        allow: APPROVAL_ALLOW,
+        deny: APPROVAL_DENY,
+        question: approval_question,
+        terminal_hint: APPROVAL_TERMINAL_HINT,
+        terminal_yes: APPROVAL_YES,
+    };
+    SystemApprover::new(wording, approval_channels())
+}
+
+// Every way of asking, unless the environment turns them all off.
+fn approval_channels() -> ApprovalChannels {
+    match std::env::var(APPROVAL_VARIABLE) {
+        Ok(value) if value == "none" => ApprovalChannels::None,
+        _ => ApprovalChannels::DialogOrTerminal,
+    }
 }

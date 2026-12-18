@@ -137,7 +137,7 @@ mod tests {
         store.copy_to(&copy).unwrap();
         assert_eq!(
             SqliteStore::open(&copy).unwrap().schema_version().unwrap(),
-            2
+            3
         );
         let left: Vec<_> = fs::read_dir(copy.parent().unwrap()).unwrap().collect();
         assert_eq!(left.len(), 1);
@@ -207,7 +207,7 @@ mod tests {
         let image = fs::read(&old_path).unwrap();
         let target = SqliteStore::open(&dir.path().join("target.db")).unwrap();
         target.restore(&image).unwrap();
-        assert_eq!(target.schema_version().unwrap(), 2);
+        assert_eq!(target.schema_version().unwrap(), 3);
         target
             .connection
             .execute_batch("SELECT read_count FROM memories")

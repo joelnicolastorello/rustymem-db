@@ -1,25 +1,21 @@
-//! Credential reads, including the explicit reveal of a secret.
+//! Credential reads without secrets, and the log of requests for secrets.
 
-use rustymem_domain::{Credential, CredentialName, SecretValue, TopicName};
+use rustymem_domain::{Credential, CredentialName, ResultLimit, SecretUse, TopicName};
 
 use super::find_existing;
-use crate::error::{AppError, Entity};
-use crate::ports::{CredentialRepository, SecretVault};
+use crate::error::AppError;
+use crate::ports::{CredentialRepository, SecretUseLog};
 
-/// Reads credentials and, on request, their secrets.
+/// Reads credentials; secrets go out only through `RevealSecret`.
 pub struct CredentialQueries<'a> {
     credentials: &'a dyn CredentialRepository,
-    secrets: &'a dyn SecretVault,
 }
 
 impl<'a> CredentialQueries<'a> {
     /// Wires the queries.
     #[must_use]
-    pub fn new(credentials: &'a dyn CredentialRepository, secrets: &'a dyn SecretVault) -> Self {
-        Self {
-            credentials,
-            secrets,
-        }
+    pub fn new(credentials: &'a dyn CredentialRepository) -> Self {
+        Self { credentials }
     }
 
     /// One credential without its secret.
@@ -32,15 +28,22 @@ impl<'a> CredentialQueries<'a> {
         let topic = topic.map(TopicName::new).transpose()?;
         self.credentials.list(topic.as_ref())
     }
+}
 
-    /// The secret of a credential, read from the keychain.
-    pub fn reveal(&self, name: &str) -> Result<SecretValue, AppError> {
-        let credential = self.show(name)?;
-        self.secrets
-            .read(&credential.name)?
-            .ok_or_else(|| AppError::NotFound {
-                entity: Entity::Secret,
-                name: credential.name.as_str().to_owned(),
-            })
+/// Reads the log of requests for secrets.
+pub struct SecretLogQuery<'a> {
+    log: &'a dyn SecretUseLog,
+}
+
+impl<'a> SecretLogQuery<'a> {
+    /// Wires the query.
+    #[must_use]
+    pub fn new(log: &'a dyn SecretUseLog) -> Self {
+        Self { log }
+    }
+
+    /// The newest entries, newest first; `limit` is 1 to 50.
+    pub fn recent(&self, limit: u32) -> Result<Vec<SecretUse>, AppError> {
+        self.log.recent(ResultLimit::new(limit)?)
     }
 }

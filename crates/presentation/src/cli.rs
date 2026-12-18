@@ -219,6 +219,13 @@ pub enum CredAction {
     },
     /// Delete a credential and its secret.
     Rm { name: String },
+    /// Show the newest requests for secrets: when, what asked, for which credential and
+    /// command, and whether the secret was handed out. Never shows a secret.
+    Log {
+        /// How many entries, 1 to 50.
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: u32,
+    },
     /// Run a program with the secret in an environment variable.
     ///
     /// The secret goes from the keychain straight into the program's environment, so it never

@@ -3,7 +3,7 @@
 use rustymem_application::{
     MemorySummary, SearchResults, SessionIndex, TopicContents, TopicSummary,
 };
-use rustymem_domain::{Credential, Memory, SecretState, SettingKey, Settings};
+use rustymem_domain::{Credential, Memory, SecretState, SecretUse, SettingKey, Settings};
 
 use crate::messages;
 
@@ -275,6 +275,14 @@ pub(crate) fn credentials(credentials: &[Credential]) -> String {
         return format!("{}\n", messages::NOTHING_LISTED);
     }
     credentials.iter().map(credential_line).collect()
+}
+
+/// The log of requests for secrets, newest first.
+pub(crate) fn secret_log(entries: &[SecretUse]) -> String {
+    if entries.is_empty() {
+        return format!("{}\n", messages::NOTHING_LISTED);
+    }
+    entries.iter().map(messages::secret_use_line).collect()
 }
 
 /// One credential, field by field, never with its secret.

@@ -3,6 +3,7 @@
 use crate::autosave::{AutosaveMode, AutosavePolicy, ReminderLimit, ReminderThreshold};
 use crate::backup::{BackupDir, BackupKeep, BackupPolicy};
 use crate::error::{DomainError, Field, Reason, parse_in_range};
+use crate::secret_access::RevealConfirm;
 
 /// Name of a setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,17 +14,19 @@ pub enum SettingKey {
     IndexBudget,
     BackupDir,
     BackupKeep,
+    RevealConfirm,
 }
 
 impl SettingKey {
     /// Every setting, in display order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Autosave,
         Self::AutosaveThreshold,
         Self::AutosaveLimit,
         Self::IndexBudget,
         Self::BackupDir,
         Self::BackupKeep,
+        Self::RevealConfirm,
     ];
 
     /// Parses a setting name.
@@ -44,6 +47,7 @@ impl SettingKey {
             Self::IndexBudget => "index-budget",
             Self::BackupDir => "backup-dir",
             Self::BackupKeep => "backup-keep",
+            Self::RevealConfirm => "reveal-confirm",
         }
     }
 }
@@ -78,15 +82,18 @@ pub struct Settings {
     pub autosave: AutosavePolicy,
     pub index_budget: IndexBudget,
     pub backup: BackupPolicy,
+    pub reveal_confirm: RevealConfirm,
 }
 
 impl Default for Settings {
-    // Autosave on, a 3000-character index (about 800 tokens) and no automatic backups.
+    // Autosave on, a 3000-character index (about 800 tokens), no automatic backups and no
+    // approval before handing out secrets.
     fn default() -> Self {
         Self {
             autosave: AutosavePolicy::default(),
             index_budget: IndexBudget(3000),
             backup: BackupPolicy::default(),
+            reveal_confirm: RevealConfirm::Off,
         }
     }
 }
@@ -104,6 +111,7 @@ impl Settings {
             SettingKey::IndexBudget => changed.index_budget = IndexBudget::parse(raw)?,
             SettingKey::BackupDir => changed.backup.dir = BackupDir::parse(raw)?,
             SettingKey::BackupKeep => changed.backup.keep = BackupKeep::parse(raw)?,
+            SettingKey::RevealConfirm => changed.reveal_confirm = RevealConfirm::parse(raw)?,
         }
         Ok(changed)
     }
@@ -118,6 +126,7 @@ impl Settings {
             SettingKey::IndexBudget => self.index_budget.get().to_string(),
             SettingKey::BackupDir => self.backup.dir.as_str().to_owned(),
             SettingKey::BackupKeep => self.backup.keep.get().to_string(),
+            SettingKey::RevealConfirm => self.reveal_confirm.as_str().to_owned(),
         }
     }
 }

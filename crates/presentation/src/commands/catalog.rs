@@ -5,14 +5,14 @@ use std::path::Path;
 
 use rustymem_application::{
     AppError, ChangeSetting, CredentialQueries, DescribeTopic, ExecInput, ExecWithSecret,
-    IndexQueries, RemoveCredential, SaveCredential, SaveCredentialInput, SettingsQuery,
-    TopicQueries,
+    IndexQueries, RemoveCredential, RevealSecret, SaveCredential, SaveCredentialInput,
+    SecretLogQuery, SettingsQuery, TopicQueries,
 };
 use rustymem_domain::SettingKey;
 
 use super::{Services, secret_input};
 use crate::cli::{ConfigAction, CredAction, CredArgs, TopicAction};
-use crate::views::{self, ContentsView, CredentialView, IndexView, TopicView};
+use crate::views::{self, ContentsView, CredentialView, IndexView, SecretUseView, TopicView};
 use crate::{messages, render};
 
 /// `index`: what the session start loads.
@@ -72,11 +72,14 @@ pub(super) fn credentials(
     action: &CredAction,
     json: bool,
 ) -> Result<String, AppError> {
-    let queries = CredentialQueries::new(services.credentials, services.secrets);
+    let queries = CredentialQueries::new(services.credentials);
     match action {
         CredAction::Add(args) => save_credential(services, args),
         CredAction::Show { name, reveal: true } => {
-            Ok(format!("{}\n", queries.reveal(name)?.expose()))
+            let gate = services.gate();
+            let secret =
+                RevealSecret::new(services.credentials, services.secrets, &gate).execute(name)?;
+            Ok(format!("{}\n", secret.expose()))
         }
         CredAction::Show {
             name,
@@ -98,6 +101,14 @@ pub(super) fn credentials(
             }
         }
         CredAction::Exec { .. } => Ok(String::new()),
+        CredAction::Log { limit } => {
+            let entries = SecretLogQuery::new(services.secret_log).recent(*limit)?;
+            if json {
+                views::json(&entries.iter().map(SecretUseView::from).collect::<Vec<_>>())
+            } else {
+                Ok(render::secret_log(&entries))
+            }
+        }
         CredAction::Rm { name } => {
             RemoveCredential::new(services.credentials, services.secrets, services.work)
                 .execute(name)?;
@@ -118,7 +129,14 @@ pub(super) fn exec(
         variable: variable.to_owned(),
         command: command.to_vec(),
     };
-    ExecWithSecret::new(services.credentials, services.secrets, services.programs).execute(&input)
+    let gate = services.gate();
+    ExecWithSecret::new(
+        services.credentials,
+        services.secrets,
+        services.programs,
+        &gate,
+    )
+    .execute(&input)
 }
 
 /// `cred add`: the secret, if any, comes only from standard input or a prompt without echo.
@@ -179,7 +197,8 @@ pub(super) fn config(
             ))
         }
         Some(ConfigAction::Set { key, value }) => {
-            ChangeSetting::new(services.settings).execute(key, value)?;
+            let gate = services.gate();
+            ChangeSetting::new(services.settings, &gate).execute(key, value)?;
             Ok(messages::saved("setting saved", key))
         }
     }

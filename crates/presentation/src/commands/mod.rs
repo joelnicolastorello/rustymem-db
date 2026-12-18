@@ -9,10 +9,10 @@ use std::io::{IsTerminal, Read, Write};
 use std::process::ExitCode;
 
 use rustymem_application::{
-    AppError, BackupFolder, Clock, CredentialRepository, DatabaseBackup, ListInput,
+    AppError, Approver, BackupFolder, Clock, CredentialRepository, DatabaseBackup, ListInput,
     MemoryRepository, MemorySink, MemorySource, MigrationArchive, ProgramRunner, SearchIndex,
-    SecretVault, SessionRepository, SettingsRepository, SignatureInspector, TopicRepository,
-    TranscriptReader, UnitOfWork,
+    SecretGate, SecretUseLog, SecretVault, SessionRepository, SettingsRepository,
+    SignatureInspector, TopicRepository, TranscriptReader, UnitOfWork,
 };
 
 use crate::cli::{Cli, Command, CredAction, HookEvent};
@@ -39,6 +39,15 @@ pub struct Services<'a> {
     pub clock: &'a dyn Clock,
     pub programs: &'a dyn ProgramRunner,
     pub signatures: &'a dyn SignatureInspector,
+    pub approver: &'a dyn Approver,
+    pub secret_log: &'a dyn SecretUseLog,
+}
+
+impl<'a> Services<'a> {
+    /// The gate every secret passes through.
+    pub(crate) fn gate(&self) -> SecretGate<'a> {
+        SecretGate::new(self.settings, self.approver, self.secret_log, self.clock)
+    }
 }
 
 /// Facts about the installation, for `doctor`.

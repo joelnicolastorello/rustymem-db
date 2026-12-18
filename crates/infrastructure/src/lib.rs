@@ -1,5 +1,7 @@
-//! Adapters of rustymem-db: SQLite storage, system keychain, Markdown files and transcripts.
+//! Adapters of rustymem-db: SQLite storage, system keychain, approval prompts, Markdown files
+//! and transcripts.
 
+mod approval;
 mod backup_files;
 mod clock;
 mod keychain;
@@ -11,6 +13,7 @@ mod signature;
 mod sqlite;
 mod transcript;
 
+pub use approval::{ApprovalChannels, ApprovalWording, SystemApprover};
 pub use backup_files::BackupFiles;
 pub use clock::SystemClock;
 pub use keychain::KeyringVault;

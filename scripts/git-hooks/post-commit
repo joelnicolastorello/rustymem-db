@@ -1,5 +1,6 @@
 #!/bin/sh
-# Pushes every commit to GitHub. Enable once per clone: git config core.hooksPath scripts/git-hooks
+# Pushes every commit to GitHub. For the maintainer only: contributors work on a fork and open
+# pull requests. Enable once per clone: git config core.hooksPath scripts/git-hooks
 [ "${RUSTYMEM_NO_PUSH:-0}" = "1" ] && exit 0
 
 # Skip in the middle of a rebase or a merge

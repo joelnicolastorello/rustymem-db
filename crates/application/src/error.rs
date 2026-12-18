@@ -44,4 +44,15 @@ pub enum AppError {
     Program { program: String, detail: String },
     #[error("migration bundle failure: {0:?}")]
     Bundle(BundleFailure),
+    #[error("secret not handed out: {0:?}")]
+    NotApproved(Refusal),
+}
+
+/// Why a secret was not handed out while approvals are on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// The user said no, or the question timed out.
+    Denied,
+    /// There was no terminal and no dialog to ask with.
+    NoPrompt,
 }

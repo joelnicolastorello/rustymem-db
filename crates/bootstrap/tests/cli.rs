@@ -421,6 +421,55 @@ fn cred_exec_reports_a_missing_secret_and_checks_the_variable_name() {
 }
 
 #[test]
+fn with_reveal_confirm_on_and_no_way_to_ask_nothing_is_handed_out_and_all_is_logged() {
+    let sandbox = Sandbox::new();
+    sandbox.ok(&["cred", "add", "box", "-t", "work"]);
+    // Marked as stored without touching the real keychain: the gate refuses before any read.
+    sandbox.sql("UPDATE credentials SET has_secret = 1 WHERE name = 'box'");
+    sandbox.ok(&["config", "set", "reveal-confirm", "on"]);
+    let nobody = [("RUSTYMEM_APPROVAL", "none")];
+    let code = |args: &[&str]| sandbox.run_env(args, None, &nobody).status.code().unwrap();
+    let reveal = sandbox.run_env(&["cred", "show", "box", "--reveal"], None, &nobody);
+    assert_eq!(reveal.status.code(), Some(6));
+    assert_eq!(String::from_utf8_lossy(&reveal.stdout), "");
+    assert!(String::from_utf8_lossy(&reveal.stderr).contains("reveal-confirm is on"));
+    assert_eq!(code(&["cred", "exec", "box", "--", "/usr/bin/env"]), 6);
+    assert_eq!(code(&["config", "set", "reveal-confirm", "off"]), 6);
+    assert_eq!(sandbox.ok(&["config", "get", "reveal-confirm"]), "on\n");
+    let log = sandbox.ok(&["cred", "log"]);
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 3, "{log}");
+    assert!(
+        lines[0].ends_with("UTC: disable-confirm, no-prompt"),
+        "{log}"
+    );
+    assert!(
+        lines[1].ends_with("UTC: exec box for: /usr/bin/env, no-prompt"),
+        "{log}"
+    );
+    assert!(lines[2].ends_with("UTC: reveal box, no-prompt"), "{log}");
+    let json: Value =
+        serde_json::from_str(&sandbox.ok(&["--json", "cred", "log", "-n", "1"])).unwrap();
+    assert_eq!(json[0]["action"], "disable-confirm");
+    assert_eq!(json.as_array().unwrap().len(), 1);
+    assert_eq!(sandbox.code(&["cred", "log", "-n", "0"]), 5);
+}
+
+#[test]
+fn a_credential_without_a_secret_is_not_found_before_anyone_is_asked() {
+    let sandbox = Sandbox::new();
+    sandbox.ok(&["cred", "add", "box", "-t", "work"]);
+    sandbox.ok(&["config", "set", "reveal-confirm", "on"]);
+    let reveal = sandbox.run_env(
+        &["cred", "show", "box", "--reveal"],
+        None,
+        &[("RUSTYMEM_APPROVAL", "none")],
+    );
+    assert_eq!(reveal.status.code(), Some(3));
+    assert_eq!(sandbox.ok(&["cred", "log"]), "Nothing to list.\n");
+}
+
+#[test]
 fn a_missing_secret_inside_the_codex_sandbox_says_the_keychain_may_be_out_of_reach() {
     let sandbox = Sandbox::new();
     sandbox.ok(&["cred", "add", "rustymem-test-nothing-stored", "-t", "work"]);

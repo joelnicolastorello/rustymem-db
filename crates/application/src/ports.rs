@@ -5,13 +5,14 @@ use std::path::Path;
 
 use rustymem_domain::{
     Credential, CredentialName, DailyBackupName, Description, EnvVarName, Memory, MemoryName,
-    Passphrase, SecretValue, SessionId, SettingKey, Settings, Timestamp, TopicName,
+    Passphrase, ResultLimit, SecretRequest, SecretUse, SecretValue, SessionId, SettingKey,
+    Settings, Timestamp, TopicName,
 };
 
 use crate::error::AppError;
 use crate::views::{
-    BinarySignature, ExportBundle, MemoryFilter, MemorySummary, MigrationPayload, RawMapping,
-    RawMemory, SearchQuery, SearchResults, SessionState, TopicSummary, TranscriptDelta,
+    Approval, BinarySignature, ExportBundle, MemoryFilter, MemorySummary, MigrationPayload,
+    RawMapping, RawMemory, SearchQuery, SearchResults, SessionState, TopicSummary, TranscriptDelta,
 };
 
 /// Stored memories.
@@ -86,6 +87,21 @@ pub trait ProgramRunner {
         variable: &EnvVarName,
         secret: &SecretValue,
     ) -> Result<u8, AppError>;
+}
+
+/// Asks the person at the computer whether a secret may be handed out.
+pub trait Approver {
+    /// Asks once; a refusal, a timeout or a closed question is `Denied`, and no way to ask at
+    /// all is `Unavailable`.
+    fn ask(&self, request: &SecretRequest) -> Approval;
+}
+
+/// The local log of requests for secrets; it never holds a secret.
+pub trait SecretUseLog {
+    /// Adds an entry and drops the oldest beyond `SECRET_LOG_KEEP`.
+    fn record(&self, entry: &SecretUse) -> Result<(), AppError>;
+    /// The newest entries, newest first.
+    fn recent(&self, limit: ResultLimit) -> Result<Vec<SecretUse>, AppError>;
 }
 
 /// Tells who signed the running program.

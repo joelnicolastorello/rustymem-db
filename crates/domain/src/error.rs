@@ -26,6 +26,8 @@ pub enum Field {
     EnvVarName,
     Program,
     Passphrase,
+    SecretAction,
+    SecretOutcome,
 }
 
 /// Why a value was rejected.

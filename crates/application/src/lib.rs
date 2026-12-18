@@ -17,26 +17,27 @@ mod views;
 pub use autosave::{ObserveInput, ObserveTranscript, PruneSessions};
 pub use backup::{BackupDatabase, DailyBackupOutcome, RunDailyBackup};
 pub use credentials::{
-    CredentialQueries, ExecInput, ExecWithSecret, ProbeKeychain, RemoveCredential, SaveCredential,
-    SaveCredentialInput,
+    CredentialQueries, ExecInput, ExecWithSecret, ProbeKeychain, RemoveCredential, RevealSecret,
+    SaveCredential, SaveCredentialInput, SecretGate, SecretLogQuery,
 };
-pub use error::{AppError, BundleFailure, Entity};
+pub use error::{AppError, BundleFailure, Entity, Refusal};
 pub use memories::{
     AddMemory, AddMemoryInput, AppendMemory, ChangeMemoryStatus, EditMemory, EditMemoryInput,
     IndexQueries, ListInput, MemoryQueries, StatusChange,
 };
 pub use migration::{ExportMigration, ImportMigration, MigrationImportInput};
 pub use ports::{
-    BackupFolder, Clock, CredentialRepository, DatabaseBackup, MemoryRepository, MemorySink,
-    MemorySource, MigrationArchive, ProgramRunner, SearchIndex, SecretVault, SessionRepository,
-    SettingsRepository, SignatureInspector, TopicRepository, TranscriptReader, UnitOfWork,
+    Approver, BackupFolder, Clock, CredentialRepository, DatabaseBackup, MemoryRepository,
+    MemorySink, MemorySource, MigrationArchive, ProgramRunner, SearchIndex, SecretUseLog,
+    SecretVault, SessionRepository, SettingsRepository, SignatureInspector, TopicRepository,
+    TranscriptReader, UnitOfWork,
 };
 pub use search::{Search, SearchInput};
 pub use settings::{ChangeSetting, SettingsQuery};
 pub use topics::{DescribeTopic, TopicQueries};
 pub use transfer::{ExportMemories, ImportInput, ImportMemories, ImportReport, Skipped};
 pub use views::{
-    BinarySignature, ExportBundle, ExportedMigration, FolderIndex, ImportedMigration,
+    Approval, BinarySignature, ExportBundle, ExportedMigration, FolderIndex, ImportedMigration,
     KeychainProbe, MemoryFilter, MemorySummary, MigrationPayload, MigrationSecret, ProbeStep,
     RawMapping, RawMemory, SearchQuery, SearchResults, SessionIndex, SessionState, TopicContents,
     TopicSummary, TranscriptDelta,

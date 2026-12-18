@@ -6,8 +6,16 @@ use rustymem_application::{
 };
 use rustymem_domain::{DomainError, Field, Reason};
 
+mod secrets;
+
+pub use secrets::{
+    APPROVAL_ALLOW, APPROVAL_DENY, APPROVAL_TERMINAL_HINT, APPROVAL_TITLE, APPROVAL_YES,
+    approval_question,
+};
+pub(crate) use secrets::{not_approved, secret_use_line};
+
 /// Exit codes, shown after the help.
-pub(crate) const EXIT_CODES: &str = "Exit codes: 0 ok, 1 failure, 2 usage, 3 not found, 4 already exists, 5 invalid value or unusable migration bundle.";
+pub(crate) const EXIT_CODES: &str = "Exit codes: 0 ok, 1 failure, 2 usage, 3 not found, 4 already exists, 5 invalid value or unusable migration bundle, 6 secret not approved.";
 
 pub(crate) const INDEX_PINNED: &str = "Pinned:";
 pub(crate) const INDEX_TOPICS: &str = "Topics:";
@@ -240,6 +248,7 @@ pub(crate) fn error(error: &AppError) -> String {
         AppError::Files { detail } => format!("file error: {detail}"),
         AppError::Program { program, detail } => format!("cannot run {program}: {detail}"),
         AppError::Bundle(failure) => bundle_failure(*failure).to_owned(),
+        AppError::NotApproved(refusal) => not_approved(*refusal).to_owned(),
     }
 }
 
@@ -283,6 +292,7 @@ pub(crate) fn exit_code(error: &AppError) -> u8 {
         AppError::NotFound { .. } => 3,
         AppError::AlreadyExists { .. } => 4,
         AppError::Invalid(_) | AppError::Bundle(_) => 5,
+        AppError::NotApproved(_) => 6,
         AppError::SecretStore { .. }
         | AppError::Storage { .. }
         | AppError::Files { .. }
@@ -353,6 +363,8 @@ fn field_name(field: Field) -> &'static str {
         Field::EnvVarName => "environment variable name",
         Field::Program => "program",
         Field::Passphrase => "passphrase",
+        Field::SecretAction => "secret log action",
+        Field::SecretOutcome => "secret log outcome",
     }
 }
 

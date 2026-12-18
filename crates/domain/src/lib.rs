@@ -8,6 +8,7 @@ mod folder;
 mod memory;
 mod passphrase;
 mod search;
+mod secret_access;
 mod settings;
 mod shell;
 mod text;
@@ -29,6 +30,10 @@ pub use folder::topic_for_folder;
 pub use memory::{Memory, MemoryKind, Pin, Status, UnusedDays};
 pub use passphrase::Passphrase;
 pub use search::{ResultLimit, SearchText};
+pub use secret_access::{
+    CommandLine, RevealConfirm, SECRET_LOG_KEEP, SecretAction, SecretOutcome, SecretRequest,
+    SecretUse,
+};
 pub use settings::{IndexBudget, SettingKey, Settings};
 pub use text::{Body, Description, MemoryName, TopicName};
 pub use time::Timestamp;

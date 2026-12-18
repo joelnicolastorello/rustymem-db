@@ -9,8 +9,12 @@ is published.
 - Auto-push (2026-12-17): `scripts/git-hooks/post-commit` pushes every commit to `origin`; enable once per clone with
   `git config core.hooksPath scripts/git-hooks` (`RUSTYMEM_NO_PUSH=1` skips it). The repository is public since 2026-12-17.
 - After a round of builds: `cargo clean`.
-- User texts live only in `crates/presentation/src/messages.rs`.
-- Secrets never go to the database, logs or export; only `cred show --reveal` prints one.
+- User texts live only in `crates/presentation/src/messages.rs` and its submodules (`messages/secrets.rs`);
+  `messages.rs` is at the 400-line cap, so new texts go to a submodule.
+- Secrets never go to the database, logs or export; only `cred show --reveal` prints one. Every secret
+  that leaves the keychain passes `SecretGate` (approval when `reveal-confirm` is on, and a row in
+  `secret_uses`, shown by `cred log`); see decision 0015.
+- `sh scripts/benchmark-tokens.sh [binary]` gives the token table of the README.
 - Plugin files are in `plugin/`; the marketplace entry is `.claude-plugin/marketplace.json`.
 - Decisions are in `docs/decisions/`.
 
@@ -28,7 +32,18 @@ decisions 0006 to 0009. What the fixes did not cover:
 
 ## Published
 
-Private again since 2026-12-17 until it is polished (it was public on
-2026-12-16): https://github.com/joelnicolastorello/rustymem-db; tag `v0.3.0` (2026-12-17, all five assets built by GitHub) runs
+Public (checked 2026-12-18): https://github.com/joelnicolastorello/rustymem-db; tag `v0.3.0` (2026-12-17, all five assets built by GitHub) runs
 the release workflow. GitHub cancelled the x86_64-apple-darwin job twice for lack of macOS
 runners, so that 0.2.0 asset was built on the maintainer's Mac and uploaded by hand.
+
+## External review of 2026-12-18 (unreleased)
+
+Done: Security model and Measured token use in the README (auto memory loads only `MEMORY.md`, first
+200 lines or 25 KB, so the README no longer says memory files load whole), `reveal-confirm`,
+`cred log`, signed build provenance in `release.yml` (from the next tag), `CONTRIBUTING.md`, issue
+templates, marketplace owner. Not done: real Linux and Windows tests (dialogs included), GIF,
+comparison table with MCP memory servers, one-step install, Homebrew tap and `cargo binstall`, a
+real-keychain test in CI, labels on GitHub, measuring the autosave threshold with real use.
+Private vulnerability reporting is off on GitHub, so the issue template's security link fails
+until it is turned on.
+

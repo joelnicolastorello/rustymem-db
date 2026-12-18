@@ -42,6 +42,18 @@ impl Timestamp {
         let year = year_of_era + era * 400 + i64::from(month <= 2);
         format!("{year:04}-{month:02}-{day:02}")
     }
+
+    /// Calendar date and time of day in UTC, as `YYYY-MM-DD HH:MM`.
+    #[must_use]
+    pub fn civil_minute(self) -> String {
+        let seconds = self.0.rem_euclid(86_400);
+        format!(
+            "{} {:02}:{:02}",
+            self.civil_date(),
+            seconds / 3600,
+            seconds % 3600 / 60
+        )
+    }
 }
 
 #[cfg(test)]
@@ -53,5 +65,9 @@ mod tests {
         assert_eq!(Timestamp(0).civil_date(), "1970-01-01");
         assert_eq!(Timestamp(1_797_379_200).civil_date(), "2026-12-16");
         assert_eq!(Timestamp(951_782_400).civil_date(), "2000-02-29");
+        assert_eq!(
+            Timestamp(1_797_379_200 + 3_723).civil_minute(),
+            "2026-12-16 01:02"
+        );
     }
 }

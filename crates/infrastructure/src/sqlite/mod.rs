@@ -1,10 +1,12 @@
-//! SQLite storage: one file holds memories, topics, credential metadata, settings and sessions.
+//! SQLite storage: one file holds memories, topics, credential metadata, settings, sessions and
+//! the log of requests for secrets.
 
 mod backup;
 mod credentials;
 mod memories;
 mod rows;
 mod search;
+mod secret_uses;
 mod sessions;
 mod settings;
 mod topics;
@@ -15,9 +17,10 @@ use std::path::Path;
 use rusqlite::Connection;
 use rustymem_application::AppError;
 
-const MIGRATIONS: [&str; 2] = [
+const MIGRATIONS: [&str; 3] = [
     include_str!("schema/0001_initial.sql"),
     include_str!("schema/0002_read_counts.sql"),
+    include_str!("schema/0003_secret_uses.sql"),
 ];
 const BUSY_TIMEOUT_MS: i64 = 5_000;
 
@@ -172,7 +175,7 @@ mod tests {
         .unwrap();
         drop(old);
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 2);
+        assert_eq!(store.schema_version().unwrap(), 3);
         let name = MemoryName::new("old-note").unwrap();
         assert_eq!(
             store.find(&name).unwrap().unwrap().body.as_str(),

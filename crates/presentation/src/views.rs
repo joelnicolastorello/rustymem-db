@@ -3,7 +3,7 @@
 use rustymem_application::{
     AppError, FolderIndex, MemorySummary, SearchResults, SessionIndex, TopicContents, TopicSummary,
 };
-use rustymem_domain::{Credential, Memory, SecretState};
+use rustymem_domain::{Credential, Memory, SecretState, SecretUse};
 use serde::Serialize;
 
 /// A memory summary.
@@ -38,6 +38,36 @@ pub(crate) struct CredentialView<'a> {
     user: Option<&'a str>,
     note: Option<&'a str>,
     has_secret: bool,
+}
+
+/// One request for secrets from the log; it never holds a secret.
+#[derive(Serialize)]
+pub(crate) struct SecretUseView<'a> {
+    at: i64,
+    action: &'static str,
+    credential: Option<&'a str>,
+    command: Option<&'a str>,
+    outcome: &'static str,
+}
+
+impl<'a> From<&'a SecretUse> for SecretUseView<'a> {
+    fn from(entry: &'a SecretUse) -> Self {
+        Self {
+            at: entry.at.unix_seconds(),
+            action: entry.request.action.as_str(),
+            credential: entry
+                .request
+                .credential
+                .as_ref()
+                .map(rustymem_domain::CredentialName::as_str),
+            command: entry
+                .request
+                .command
+                .as_ref()
+                .map(rustymem_domain::CommandLine::as_str),
+            outcome: entry.outcome.as_str(),
+        }
+    }
 }
 
 /// A topic with its counts.

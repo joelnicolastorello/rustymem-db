@@ -29,11 +29,13 @@ pub(super) fn run(
 /// `migrate export`: asks for the passphrase (twice at a terminal) and writes the bundle.
 fn export(services: &Services<'_>, args: &MigrateExportArgs) -> Result<String, AppError> {
     let passphrase = read_passphrase(args.passphrase_stdin, true)?;
+    let gate = services.gate();
     let done = ExportMigration::new(
         services.credentials,
         services.secrets,
         services.database,
         services.archive,
+        &gate,
     )
     .execute(&args.file, &passphrase)?;
     Ok(messages::migration_exported(

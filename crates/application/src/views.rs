@@ -195,3 +195,13 @@ pub struct ImportedMigration {
     /// Where the previous database was copied, when `--replace` replaced one.
     pub safety_copy: Option<PathBuf>,
 }
+
+/// The answer to a request for a secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Approval {
+    Granted,
+    /// Refused, timed out or closed without an answer.
+    Denied,
+    /// There was no terminal and no dialog to ask with.
+    Unavailable,
+}

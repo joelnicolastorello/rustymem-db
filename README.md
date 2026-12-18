@@ -14,14 +14,15 @@ in the system keychain.
 
 ## Why
 
-AI coding assistants forget everything between sessions. The usual fix, Markdown memory files,
-gets loaded whole into every session: the more the assistant remembers, the more tokens each
-session burns before you type anything, until the files are trimmed and facts get lost.
+AI coding assistants forget everything between sessions. The usual fixes grow with what they
+remember: a `CLAUDE.md` full of facts is loaded whole into every session, and Claude Code's auto
+memory loads an index, `MEMORY.md`, with a line per memory, up to its first 200 lines or 25 KB.
+Past that, the rest of the index is dropped and those memories are out of sight.
 
 rustymem-db keeps the memory outside the conversation and loads only what is needed:
 
-- **Fewer tokens.** A session starts with a short index of descriptions, not the memories
-  themselves; a few hundred memories cost about the same as a dozen.
+- **Fewer tokens.** A session starts with a short index of topics, not the memories themselves;
+  a few hundred memories cost about the same as a dozen (see Measured token use).
 - **Finds things.** Full-text search that ignores case and accents, one line per hit; the
   assistant opens only what it needs.
 - **Rules that never drop.** Pinned memories, such as how you want to work, are always in the
@@ -30,6 +31,32 @@ rustymem-db keeps the memory outside the conversation and loads only what is nee
   keychain and are never printed unless asked for.
 - **Remembers to save.** After a stretch of work without saving, a hook nudges the assistant at the next prompt.
 - **Safe to keep.** Daily backups, transactions, and an export to plain Markdown.
+
+## Measured token use
+
+What a session start loads, for synthetic memories of about 900 characters each in 16 topics,
+8 of them pinned. Reproduce it with `sh scripts/benchmark-tokens.sh`; tokens are estimated as
+bytes divided by 4.
+
+| Memories | Auto memory: `MEMORY.md` loaded, bytes (~tokens) | Memories missing from that index | rustymem index, bytes (~tokens) | All in one `CLAUDE.md`, bytes (~tokens) |
+| ---: | ---: | ---: | ---: | ---: |
+| 50 | 5,541 (~1,386) | 0 | 1,675 (~419) | 36,937 (~9,235) |
+| 200 | 22,548 (~5,637) | 0 | 1,692 (~423) | 149,025 (~37,257) |
+| 500 | 22,548 (~5,637) | 300 | 1,692 (~423) | 374,203 (~93,551) |
+
+How to read it:
+
+- The rustymem index stays the same size as memories grow, because it lists topics with counts,
+  not one line per memory. The full-text search reaches every memory, so none falls out of
+  sight.
+- Against auto memory with one index line per memory, the saving is about 1,000 tokens per
+  session at 50 memories and about 5,200 from 200 on, where auto memory also stops showing
+  memories.
+- A hand-curated `MEMORY.md`, with one line per group of memories, can be as small as the
+  rustymem index. The maintainer's own, 40 lines for 237 memory files, was about 4,300 bytes, the
+  same as the rustymem index for those memories.
+- Reading one memory costs about the same both ways: the whole memory. rustymem adds a search
+  first, one line per hit.
 
 ## Install
 
@@ -43,7 +70,11 @@ rustymem-db keeps the memory outside the conversation and loads only what is nee
    Both download the release for your platform and check its SHA-256. Only when no release
    exists for your platform do they build it with
    `cargo install --locked --git https://github.com/joelnicolastorello/rustymem-db rustymem-db`;
-   a checksum mismatch or a broken archive stops the install.
+   a checksum mismatch or a broken archive stops the install. The checksum comes from the same
+   release as the binary, so it catches a broken download, not a tampered release. Releases from
+   0.4.0 on carry a signed build provenance (GitHub artifact attestations, Sigstore); to check
+   that an archive was built by this repository's release workflow, download it and run
+   `gh attestation verify rustymem-<target>.tar.gz --repo joelnicolastorello/rustymem-db`.
 
 2. Install the Claude Code plugin:
 
@@ -57,6 +88,39 @@ rustymem-db keeps the memory outside the conversation and loads only what is nee
 
    From a local clone instead: `claude plugin marketplace add /path/to/rustymem-db`, then the
    same install command. Start a new session: the index is loaded at startup.
+
+## Security model
+
+rustymem-db keeps secrets out of memory files, the database, exports and backups. It does not
+keep them from the assistant: that is what it is for. Know what that means before you store one.
+
+- **The assistant can read every stored secret.** `cred show --reveal` prints one and
+  `cred exec` hands one to a program. A prompt injection, such as a web page, issue, e-mail or
+  file with hidden instructions, can make the assistant use a secret for someone else or print
+  it where others can read it.
+- **Store only what you would let an assistant use**: development and lab credentials, test API
+  keys, low-risk accounts. Never banking, payment or recovery credentials, and never the keys to
+  production systems you cannot afford to lose.
+- **Turn on approvals** to decide each time: `rustymem config set reveal-confirm on`. Then
+  `cred show --reveal`, `cred exec` and `migrate export` show a system dialog that names the
+  credential and, for `cred exec`, the whole command; Deny is the default and two minutes without
+  an answer refuse. Without a dialog (an SSH session, a headless machine) it asks at the
+  terminal, and with neither it refuses. Turning approvals off needs an approval too.
+- **Check what happened**: `rustymem cred log` lists every request for a secret (time,
+  credential, command, given, approved, denied or refused for lack of a way to ask), approvals on
+  or off. It never holds the secret itself.
+- **What this does not stop.** Approvals guard against an assistant that is tricked, not against
+  a program that already runs as you. Such a program can edit the database (turn approvals off,
+  delete log rows), point rustymem at a database of its own, read the Linux Secret Service
+  directly while it is unlocked, or click the dialog with desktop-control tools. On macOS the
+  keychain still asks for your login password when another program reads a rustymem item. To
+  keep an assistant from editing the database, deny it shell access to `sqlite3` in your Claude
+  Code permissions.
+- **`cred exec` is safer than `--reveal`, not private.** The secret never passes through a shell,
+  the command line or the terminal, but other processes of your user can read a running
+  program's environment.
+- Daily backups and `export` never contain secrets. `migrate export` does, sealed with your
+  passphrase; keep that file as private as the keychain.
 
 ## Moving from auto memory
 
@@ -113,8 +177,9 @@ remove them with `rustymem cred rm <name>` or the system keychain app.
 | `rm <name> [--purge]`, `restore <name>` | Archive, delete for good, bring back. |
 | `topics [show <topic> \| set <topic> <description>]` | Topics. |
 | `cred add\|show\|list\|rm` | Credentials; `--secret-stdin` stores (piped, or typed without echo at a terminal), `show --reveal` prints only the secret. |
+| `cred log [-n N]` | The newest requests for secrets (1..50, default 20); never a secret. |
 | `cred exec <name> [--env VAR] -- <program> [args]` | Runs a program with the secret in `VAR` (default `RUSTYMEM_SECRET`), with no shell and nothing on the command line; exits with the program's code. Other processes of your user can read a running program's environment. |
-| `config [get \| set <key> <value>]` | `autosave on\|off`, `autosave-threshold 5..1000`, `autosave-limit 0..20`, `index-budget 500..9000`, `backup-dir off\|<absolute folder>`, `backup-keep 1..365`. |
+| `config [get \| set <key> <value>]` | `autosave on\|off`, `autosave-threshold 5..1000`, `autosave-limit 0..20`, `index-budget 500..9000`, `backup-dir off\|<absolute folder>`, `backup-keep 1..365`, `reveal-confirm on\|off` (see Security model). |
 | `import <dir> [--map file] [--dry-run] [--replace]`, `export <dir>` | Markdown in and out; exports never contain secrets and go into a new or empty folder. |
 | `backup <file>` | A consistent copy of the database in a new file. |
 | `migrate export <file>`, `migrate import <file> [--replace]` | The whole installation (database and keychain secrets) in one file sealed with a passphrase; see Moving to a new machine. |
@@ -122,7 +187,7 @@ remove them with `rustymem cred rm <name>` or the system keychain app.
 
 Global options: `--db <path>` (or `RUSTYMEM_DB`) and `--json`. Kinds: `user`, `feedback`,
 `project`, `reference`. Exit codes: 0 ok, 1 failure, 2 usage, 3 not found, 4 already exists,
-5 invalid input or an unusable migration bundle. Hooks always exit 0 so a broken database never blocks a session; the session
+5 invalid input or an unusable migration bundle, 6 a secret not approved. Hooks always exit 0 so a broken database never blocks a session; the session
 start hook says so in its output instead.
 
 ## Why it saves tokens

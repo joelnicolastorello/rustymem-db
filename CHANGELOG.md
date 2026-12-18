@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- New `rustymem config set reveal-confirm on`: `cred show --reveal`, `cred exec` and
+  `migrate export` ask for approval first, with a system dialog (Deny is the default; two minutes
+  without an answer refuse) or, when no dialog can be shown, at the terminal. With no way to ask
+  they refuse with exit code 6. Turning it off also needs an approval (decision 0015).
+- New `rustymem cred log [-n N]`: every request for a secret, with its time, credential, the
+  command for `cred exec` and whether it was handed out; never the secret (schema 3, newest 1000
+  kept).
+- `cred show --reveal` on a credential without a stored secret now fails as not found without
+  reading the keychain.
+
 ## 0.3.0 (2026-12-17)
 
 - macOS: `scripts/install-local-macos.sh` builds, signs with an Apple Development identity and
