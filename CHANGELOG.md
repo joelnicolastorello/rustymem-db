@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-18)
 
 - New `rustymem config set reveal-confirm on`: `cred show --reveal`, `cred exec` and
   `migrate export` ask for approval first, with a system dialog (Deny is the default; two minutes
@@ -11,6 +11,10 @@
   kept).
 - `cred show --reveal` on a credential without a stored secret now fails as not found without
   reading the keychain.
+- README: a Security model section and a reproducible token benchmark
+  (`scripts/benchmark-tokens.sh`).
+- Release archives carry signed build provenance; check one with `gh attestation verify`.
+- `CONTRIBUTING.md`, issue templates and the marketplace owner.
 
 ## 0.3.0 (2026-12-17)
 

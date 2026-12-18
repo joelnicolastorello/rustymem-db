@@ -32,11 +32,11 @@ decisions 0006 to 0009. What the fixes did not cover:
 
 ## Published
 
-Public (checked 2026-12-18): https://github.com/joelnicolastorello/rustymem-db; tag `v0.3.0` (2026-12-17, all five assets built by GitHub) runs
+Public (checked 2026-12-18): https://github.com/joelnicolastorello/rustymem-db; tag `v0.4.0` (2026-12-18) is the latest; each `v*` tag runs
 the release workflow. GitHub cancelled the x86_64-apple-darwin job twice for lack of macOS
 runners, so that 0.2.0 asset was built on the maintainer's Mac and uploaded by hand.
 
-## External review of 2026-12-18 (unreleased)
+## External review of 2026-12-18 (released in 0.4.0)
 
 Done: Security model and Measured token use in the README (auto memory loads only `MEMORY.md`, first
 200 lines or 25 KB, so the README no longer says memory files load whole), `reveal-confirm`,
