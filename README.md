@@ -71,10 +71,12 @@ How to read it:
    exists for your platform do they build it with
    `cargo install --locked --git https://github.com/joelnicolastorello/rustymem-db rustymem-db`;
    a checksum mismatch or a broken archive stops the install. The checksum comes from the same
-   release as the binary, so it catches a broken download, not a tampered release. Releases from
-   0.4.0 on carry a signed build provenance (GitHub artifact attestations, Sigstore); to check
-   that an archive was built by this repository's release workflow, download it and run
-   `gh attestation verify rustymem-<target>.tar.gz --repo joelnicolastorello/rustymem-db`.
+   release as the binary, so it catches a broken download, not a tampered release. From 0.4.0 on,
+   the Linux and Windows archives carry a signed build provenance (GitHub artifact attestations,
+   Sigstore); to check that one was built by this repository's release workflow, download it and
+   run `gh attestation verify rustymem-<target>.tar.gz --repo joelnicolastorello/rustymem-db`.
+   The macOS archives are built on the maintainer's Mac (`scripts/release-macos.sh`), because
+   GitHub's macOS runners are rarely available, so they have the checksum only.
 
 2. Install the Claude Code plugin:
 

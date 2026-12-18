@@ -33,8 +33,10 @@ decisions 0006 to 0009. What the fixes did not cover:
 ## Published
 
 Public (checked 2026-12-18): https://github.com/joelnicolastorello/rustymem-db; tag `v0.4.0` (2026-12-18) is the latest; each `v*` tag runs
-the release workflow. GitHub cancelled the x86_64-apple-darwin job twice for lack of macOS
-runners, so that 0.2.0 asset was built on the maintainer's Mac and uploaded by hand.
+the release workflow for Linux and Windows. macOS is out of GitHub's workflows (its runners were
+almost never available): after the workflow creates the release, run
+`sh scripts/release-macos.sh` from the tagged commit with a clean tree; it builds both macOS
+archives and uploads them. Then `cargo clean`.
 
 ## External review of 2026-12-18 (released in 0.4.0)
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- GitHub no longer builds or tests on macOS: its macOS runners are rarely available. The macOS
+  release archives are built on the maintainer's Mac with `scripts/release-macos.sh` and uploaded
+  to the same release (0.4.0 was released this way); `verify.sh` runs on a Mac before each commit.
+
 ## 0.4.0 (2026-12-18)
 
 - New `rustymem config set reveal-confirm on`: `cred show --reveal`, `cred exec` and
