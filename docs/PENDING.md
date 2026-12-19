@@ -10,13 +10,26 @@ why things are the way they are.
   Credential Manager), the real dialogs (zenity, kdialog, the Windows message box, including the
   two-minute kill), `scripts/install.sh` on Linux or `scripts/install.ps1`.
 - A keychain round trip in CI.
-- The `release-macos` workflow: it runs for the first time with the `v0.5.0` tag, if GitHub has a
-  macOS runner free (decision 0018).
 - The Windows tests of the dialog adapters and of the two-minute kill: they run on CI for the
   first time with the push of 0.5.0 (the `ci` workflow was off from 2026-12-17 to 2026-12-18).
 
 ## To do
 
+- Try `rustymem agent` inside a real Claude Code sandbox on Linux (bubblewrap ignores
+  `allowUnixSockets`; check that the socket is reachable there). On macOS it works (2026-12-18);
+  one of five `rustymem ssh` runs through it was refused by the server once and never again.
+- Sign macOS builds with a certificate made only for rustymem, whose private key asks before each
+  use, and bind the keychain items to that certificate instead of the developer team: then a
+  program that signs its own binary with the developer identity no longer reads the secrets
+  (Claude Code's macOS sandbox allows the keychain service). Needs one rekey of every item.
+- A `launchd` and `systemd --user` file that keeps `rustymem agent` running.
+- Windows: Windows Hello for approvals (`UserConsentVerifier`) and secrets encrypted with a
+  Hello-protected key (`KeyCredentialManager`), no administrator needed; a named pipe for the agent.
+- Linux: polkit for approvals when its policy file is installed.
+- More connectors like `rustymem ssh`, where rustymem builds the command and the secret stays
+  bound to its destination: `rustymem http` (a token sent only to its own URL), `rustymem psql`,
+  file copies over ssh (`rustymem ssh` passes no standard input today).
+- `rustymem ssh` without sshpass (an askpass helper), and on Windows.
 - A one-step install, a Homebrew tap and `cargo binstall`.
 - A GIF of a session.
 - A broker for secrets outside the assistant's sandbox, so an assistant run in a sandbox without
@@ -36,6 +49,15 @@ why things are the way they are.
 
 ## Known limits
 
+- `rustymem agent` gives a sandboxed assistant no more than the sandbox keeps from it: Claude
+  Code's macOS sandbox allows the keychain service, and Claude's Read and Edit tools run outside
+  the sandbox (decision 0023).
+- A credential's binding lives in the database: a program that edits the database file can lift
+  it (decision 0022).
+- `rustymem ssh` trusts a host key the first time it sees the host (`accept-new`); sshpass in
+  `/usr/local/bin` or `/opt/homebrew/bin` sits in a folder the user can write.
+- The hardened runtime that keeps `DYLD_INSERT_LIBRARIES` out of rustymem applies to macOS builds
+  signed from 0.6.0 on; Touch ID works under it (tried on 2026-12-18).
 - `cred exec` hides the secret only as it is: a program told to print it reversed or encoded
   leaks it, and so can an allowed program with a shell escape (psql's `\!`, an ssh
   `ProxyCommand`). The refused-program list is a speed bump, not a sandbox (decision 0020).

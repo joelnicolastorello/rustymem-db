@@ -21,7 +21,12 @@ shell, with the secret only in `VAR`, and hides the secret as `********` in the 
 so you use it without ever seeing it. It refuses shells, interpreters, wrappers (`sudo`, `xargs`,
 `timeout`) and programs that print their environment; name the program that uses the secret:
 
-- SSH: `rustymem cred exec <name> --env SSHPASS -- sshpass -e ssh user@host 'command'`; the same
+- SSH, first choice: `rustymem ssh <name> -- 'command'`. rustymem logs in to the credential's own
+  host, port and user and builds the ssh command itself; nothing to choose but the remote command.
+  It passes no standard input. A credential bound to its host (`binding: bound` in
+  `cred show`) works only this way: `cred exec` refuses it, and never ask to unbind it.
+- SSH for what `rustymem ssh` cannot do (scp, rsync, piping input), with an open credential:
+  `rustymem cred exec <name> --env SSHPASS -- sshpass -e ssh user@host 'command'`; the same
   with `sshpass -e scp ...` or `rsync -e 'sshpass -e ssh' ...`.
 - PostgreSQL: `rustymem cred exec <name> --env PGPASSWORD -- psql -h host -U user db`.
 - A program that reads the secret from standard input: `--stdin` writes it there, followed by a

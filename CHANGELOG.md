@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.6.0 (2026-12-18)
+
+- New `rustymem ssh NAME -- COMMAND`: runs one command on the credential's own host. rustymem
+  builds the whole ssh command line (stored host, port and user, `-F none`, no keys, agents,
+  forwardings or local commands); the password reaches ssh's prompt through sshpass on standard
+  input, the child gets a minimal environment, and the output hides the password (decision 0022).
+- Credentials can be bound to their host: `cred add --bound` or `cred bind NAME on`. `cred exec`
+  then refuses them and their host, port, user and kind cannot change; `cred bind NAME off`
+  always asks the owner. `cred show` has a `binding:` line and `--json` a `bound` field.
+  Schema 5; the log learns the actions `ssh` and `unbind`.
+- New `rustymem agent`: serves an assistant that runs in a sandbox without the database or the
+  keychain, over a Unix socket only you can open (macOS and Linux). With `RUSTYMEM_AGENT` set,
+  `rustymem` forwards each command; the agent runs memory commands, credential metadata,
+  `cred bind` and `rustymem ssh` with bound credentials, and refuses `cred exec`, `cred rm`,
+  `migrate`, `export`, `import`, `backup`, `config set` and `--db` (decision 0023).
+- macOS builds are signed with the hardened runtime, so `DYLD_INSERT_LIBRARIES` cannot load code
+  into rustymem.
+
 ## 0.5.0 (2026-12-18)
 
 - The assistant can use a secret, never read it. `cred show --reveal` prints only to a terminal

@@ -1,7 +1,9 @@
 //! Texts about handing out secrets: the approval question, refusals and the secret log.
 
 use rustymem_application::Refusal;
-use rustymem_domain::{CommandLine, CredentialName, SecretAction, SecretRequest, SecretUse};
+use rustymem_domain::{
+    Binding, CommandLine, Credential, CredentialName, SecretAction, SecretRequest, SecretUse,
+};
 
 /// Title of the approval dialog.
 pub const APPROVAL_TITLE: &str = "rustymem: secret requested";
@@ -39,6 +41,13 @@ pub fn approval_question(request: &SecretRequest) -> String {
         SecretAction::DisableConfirm => {
             "stop asking before secrets are handed out (reveal-confirm off)".to_owned()
         }
+        SecretAction::Ssh => {
+            let shown = request.command.as_ref().map_or("?", CommandLine::as_str);
+            format!("log in with the credential {name} and run: {shown}")
+        }
+        SecretAction::Unbind => {
+            format!("unbind the credential {name}, so any program `cred exec` starts may get it")
+        }
     };
     format!(
         "A command on this computer asked rustymem to {wants}. Allow it? If you did not expect this, choose {APPROVAL_DENY}."
@@ -59,6 +68,12 @@ pub(crate) const fn not_approved(refusal: Refusal) -> &'static str {
         }
         Refusal::Program => {
             "secret not handed out: `cred exec` never gives a secret to a shell, an interpreter, a wrapper or a program that prints its environment; name the program that uses it (for example `sshpass -e ssh`, `psql` or `curl`)"
+        }
+        Refusal::Unbound => {
+            "secret not handed out: through `rustymem agent` (a sandboxed assistant), `rustymem ssh` uses only credentials bound to their host; the owner binds one with `rustymem cred bind NAME on`"
+        }
+        Refusal::Bound => {
+            "secret not handed out: the credential is bound to its host, so only `rustymem ssh NAME -- COMMAND` uses it and its host, port, user and kind stay as stored; `rustymem cred bind NAME off` frees it after the owner approves"
         }
     }
 }
@@ -81,6 +96,13 @@ pub fn owner_reason(request: &SecretRequest) -> String {
             "seal every stored password into a migration bundle".to_owned()
         }
         SecretAction::DisableConfirm => "stop asking before passwords are used".to_owned(),
+        SecretAction::Ssh => {
+            let command = request.command.as_ref().map_or("?", CommandLine::as_str);
+            format!("log in with the password of the credential {name} and run: {command}")
+        }
+        SecretAction::Unbind => {
+            format!("let any program use the password of the credential {name}")
+        }
     }
 }
 
@@ -93,7 +115,9 @@ pub(crate) fn secret_use_line(entry: &SecretUse) -> String {
         .map_or("all secrets", CredentialName::as_str);
     let target = match (request.action, &request.command) {
         (SecretAction::DisableConfirm, _) => String::new(),
-        (SecretAction::Exec, Some(command)) => format!(" {credential} for: {}", command.as_str()),
+        (SecretAction::Exec | SecretAction::Ssh, Some(command)) => {
+            format!(" {credential} for: {}", command.as_str())
+        }
         _ => format!(" {credential}"),
     };
     format!(
@@ -103,3 +127,21 @@ pub(crate) fn secret_use_line(entry: &SecretUse) -> String {
         entry.outcome.as_str()
     )
 }
+
+/// What `cred bind` did.
+pub(crate) fn binding_changed(credential: &Credential) -> String {
+    let name = credential.name.as_str();
+    match credential.binding {
+        Binding::Bound => format!(
+            "credential bound: {name}; only `rustymem ssh {name} -- COMMAND` uses its secret now, against its stored host\n"
+        ),
+        Binding::Open => format!("credential unbound: {name}; `cred exec` may use it again\n"),
+    }
+}
+
+/// What the agent answers to a command it never runs for a sandboxed assistant.
+pub const AGENT_REFUSED: &str = "rustymem: not run: through `rustymem agent` a sandboxed assistant gets memory commands, credential metadata, `cred bind` and `rustymem ssh` with bound credentials; never `cred exec`, `cred rm`, `migrate`, `export`, `import`, `backup`, `config set` or `--db`\n";
+/// Arguments the agent cannot carry.
+pub const AGENT_NOT_UTF8: &str = "arguments must be UTF-8 to reach rustymem agent";
+/// `rustymem agent` on Windows.
+pub const AGENT_UNIX_ONLY: &str = "rustymem agent runs on macOS and Linux";

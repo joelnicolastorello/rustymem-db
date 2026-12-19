@@ -21,6 +21,11 @@
    secret and hands both to the adapter, which starts the program without a shell. `doctor` runs
    the keychain round trip through `SecretVault` and asks `SignatureInspector` about the binary.
    The bootstrap reads `CODEX_SANDBOX` once and passes it as `Environment::codex_sandbox`.
+   `rustymem ssh` uses the `SshConnector` port instead: the use case gives it only the stored
+   destination (`SshTarget`), the remote command and the secret, and the adapter
+   (`infrastructure/src/programs/ssh.rs`) builds the fixed ssh command line (decision 0022). A
+   bound credential (`Binding::Bound`) is refused by `cred exec`, and `cred bind NAME off` passes
+   the gate as the action `unbind`.
 5. `migrate export` reads each stored secret through `SecretVault`, takes `DatabaseBackup::snapshot`
    (a copy through `VACUUM INTO` read back from a temporary folder) and hands both to the
    `MigrationArchive` port, which seals them with the passphrase. `migrate import` opens the bundle

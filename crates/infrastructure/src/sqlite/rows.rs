@@ -4,8 +4,8 @@ use rusqlite::Row;
 use rusqlite::types::Type;
 use rustymem_application::MemorySummary;
 use rustymem_domain::{
-    Body, Credential, CredentialKind, CredentialName, Description, DomainError, Host, Memory,
-    MemoryKind, MemoryName, Pin, Port, SecretState, Status, Timestamp, TopicName, Username,
+    Binding, Body, Credential, CredentialKind, CredentialName, Description, DomainError, Host,
+    Memory, MemoryKind, MemoryName, Pin, Port, SecretState, Status, Timestamp, TopicName, Username,
 };
 
 /// Turns a rule violation in a stored value into a conversion error of the column.
@@ -52,7 +52,8 @@ pub(super) fn summary(row: &Row<'_>) -> rusqlite::Result<MemorySummary> {
     })
 }
 
-/// Columns: name, topic, kind, host, port, username, note, `has_secret`, `created_at`, `updated_at`.
+/// Columns: name, topic, kind, host, port, username, note, `has_secret`, `created_at`,
+/// `updated_at`, `bound`.
 pub(super) fn credential(row: &Row<'_>) -> rusqlite::Result<Credential> {
     let port: Option<i64> = row.get(4)?;
     let port = port
@@ -74,6 +75,11 @@ pub(super) fn credential(row: &Row<'_>) -> rusqlite::Result<Credential> {
             SecretState::Stored
         } else {
             SecretState::Absent
+        },
+        binding: if row.get::<_, bool>(10)? {
+            Binding::Bound
+        } else {
+            Binding::Open
         },
         created: Timestamp::from_unix_seconds(row.get(8)?),
         updated: Timestamp::from_unix_seconds(row.get(9)?),

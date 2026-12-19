@@ -1,11 +1,11 @@
 //! Use case: save a credential and, when given, its secret.
 
 use rustymem_domain::{
-    Credential, CredentialKind, CredentialName, Description, Host, Port, SecretState, SecretValue,
-    Timestamp, TopicName, Username,
+    Binding, Credential, CredentialKind, CredentialName, Description, Host, Port, SecretState,
+    SecretValue, Timestamp, TopicName, Username,
 };
 
-use crate::error::AppError;
+use crate::error::{AppError, Refusal};
 use crate::ports::{Clock, CredentialRepository, SecretVault, TopicRepository, UnitOfWork};
 use crate::transaction::in_transaction;
 
@@ -22,6 +22,8 @@ pub struct SaveCredentialInput {
     pub username: Option<String>,
     pub note: Option<String>,
     pub secret: Option<String>,
+    /// Bind the secret to the stored destination (only `rustymem ssh` may use it).
+    pub bound: bool,
 }
 
 /// Creates or updates a credential; the secret goes to the keychain, never to the database.
@@ -63,7 +65,14 @@ impl<'a> SaveCredential<'a> {
                 Some(existing) => existing,
                 None => blank(name.clone(), now)?,
             };
+            let before = credential.clone();
             merge(&mut credential, input)?;
+            if before.binding == Binding::Bound && !before.same_destination(&credential) {
+                return Err(AppError::NotApproved(Refusal::Bound));
+            }
+            if input.bound {
+                credential.bind()?;
+            }
             if secret.is_some() {
                 credential.secret = SecretState::Stored;
             }
@@ -89,6 +98,7 @@ fn blank(name: CredentialName, now: Timestamp) -> Result<Credential, AppError> {
         username: None,
         note: None,
         secret: SecretState::Absent,
+        binding: Binding::Open,
         created: now,
         updated: now,
     })

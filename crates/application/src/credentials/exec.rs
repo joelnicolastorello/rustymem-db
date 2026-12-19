@@ -2,9 +2,11 @@
 
 use std::ffi::OsString;
 
-use rustymem_domain::{CommandLine, DomainError, EnvVarName, Field, Reason, refused_program};
+use rustymem_domain::{
+    Binding, CommandLine, CredentialName, DomainError, EnvVarName, Field, Reason, refused_program,
+};
 
-use super::{RevealSecret, SecretGate};
+use super::{RevealSecret, SecretGate, find_existing};
 use crate::error::{AppError, Refusal};
 use crate::ports::{CredentialRepository, ProgramRunner, SecretVault};
 use crate::views::SecretDelivery;
@@ -63,6 +65,10 @@ impl<'a> ExecWithSecret<'a> {
         if refused_program(&shown).is_some() {
             return Err(AppError::NotApproved(Refusal::Program));
         }
+        let credential = find_existing(self.credentials, &CredentialName::new(&input.name)?)?;
+        if credential.binding == Binding::Bound {
+            return Err(AppError::NotApproved(Refusal::Bound));
+        }
         let label = CommandLine::from_parts(shown.iter().map(String::as_str));
         let secret = RevealSecret::new(self.credentials, self.secrets, self.gate)
             .for_command(&input.name, label)?;
@@ -85,6 +91,7 @@ mod tests {
     /// One credential with a secret that can be missing, and a runner that records its call.
     struct Fake {
         secret: Option<SecretValue>,
+        binding: Binding,
         ran: RefCell<Vec<(String, usize, String, String)>>,
     }
 
@@ -104,6 +111,7 @@ mod tests {
                 } else {
                     SecretState::Absent
                 },
+                binding: self.binding,
                 created: Timestamp::from_unix_seconds(1),
                 updated: Timestamp::from_unix_seconds(1),
             }))
@@ -156,6 +164,7 @@ mod tests {
     fn fake(secret: Option<&str>) -> Fake {
         Fake {
             secret: secret.map(|text| SecretValue::new(text).unwrap()),
+            binding: Binding::Open,
             ran: RefCell::new(Vec::new()),
         }
     }
@@ -249,6 +258,21 @@ mod tests {
         assert!(matches!(
             refused,
             Err(AppError::NotApproved(Refusal::Program))
+        ));
+        assert!(fake.ran.borrow().is_empty());
+        assert!(world.log.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_bound_credential_never_reaches_a_program() {
+        let mut fake = fake(Some("p4ss"));
+        fake.binding = Binding::Bound;
+        let world = GateWorld::new(Approval::Granted);
+        let gate = world.gate();
+        let refused = ExecWithSecret::new(&fake, &fake, &fake, &gate).execute(&input("TOKEN"));
+        assert!(matches!(
+            refused,
+            Err(AppError::NotApproved(Refusal::Bound))
         ));
         assert!(fake.ran.borrow().is_empty());
         assert!(world.log.borrow().is_empty());

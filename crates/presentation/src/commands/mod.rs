@@ -12,7 +12,7 @@ use rustymem_application::{
     AppError, Approver, BackupFolder, Clock, CredentialRepository, DatabaseBackup, ListInput,
     MemoryRepository, MemorySink, MemorySource, MigrationArchive, ProgramRunner, SearchIndex,
     SecretGate, SecretUseLog, SecretVault, SessionRepository, SettingsRepository,
-    SignatureInspector, TopicRepository, TranscriptReader, UnitOfWork,
+    SignatureInspector, SshConnector, TopicRepository, TranscriptReader, UnitOfWork,
 };
 
 use crate::cli::{Cli, Command, CredAction, HookEvent};
@@ -39,6 +39,7 @@ pub struct Services<'a> {
     pub work: &'a dyn UnitOfWork,
     pub clock: &'a dyn Clock,
     pub programs: &'a dyn ProgramRunner,
+    pub ssh: &'a dyn SshConnector,
     pub signatures: &'a dyn SignatureInspector,
     pub approver: &'a dyn Approver,
     pub secret_log: &'a dyn SecretUseLog,
@@ -58,6 +59,8 @@ pub struct Environment {
     pub version: &'static str,
     /// The Codex sandbox variable is set, so the keychain may be out of reach.
     pub codex_sandbox: bool,
+    /// The command came from a sandboxed assistant through `rustymem agent`.
+    pub via_agent: bool,
 }
 
 /// Runs a command, prints its output and returns the exit code; hooks always exit with 0.
@@ -86,6 +89,12 @@ pub fn run(cli: &Cli, services: &Services<'_>, environment: &Environment) -> Exi
     } = &cli.command
     {
         return match catalog::exec(services, name, env, *stdin, command) {
+            Ok(code) => ExitCode::from(code),
+            Err(error) => fail(&error, environment),
+        };
+    }
+    if let Command::Ssh { name, command } = &cli.command {
+        return match catalog::ssh(services, name, command, environment.via_agent) {
             Ok(code) => ExitCode::from(code),
             Err(error) => fail(&error, environment),
         };
@@ -160,7 +169,9 @@ fn execute(
         Command::Backup { file } => transfer::backup(services, file),
         Command::Migrate { action } => migrate::run(services, environment, action),
         Command::Doctor => transfer::doctor(services, environment),
-        Command::Hook { .. } | Command::Mcp => Ok(String::new()),
+        Command::Hook { .. } | Command::Mcp | Command::Ssh { .. } | Command::Agent { .. } => {
+            Ok(String::new())
+        }
     }
 }
 

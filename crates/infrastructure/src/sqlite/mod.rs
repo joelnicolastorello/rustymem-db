@@ -17,11 +17,12 @@ use std::path::Path;
 use rusqlite::Connection;
 use rustymem_application::AppError;
 
-const MIGRATIONS: [&str; 4] = [
+const MIGRATIONS: [&str; 5] = [
     include_str!("schema/0001_initial.sql"),
     include_str!("schema/0002_read_counts.sql"),
     include_str!("schema/0003_secret_uses.sql"),
     include_str!("schema/0004_keep_reveal_confirm.sql"),
+    include_str!("schema/0005_bound_credentials.sql"),
 ];
 /// Versions whose migration only keeps what a database made by an older version did: a new
 /// database takes the version without running it.
@@ -183,7 +184,7 @@ mod tests {
         .unwrap();
         drop(old);
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 4);
+        assert_eq!(store.schema_version().unwrap(), 5);
         assert_eq!(reveal_confirm(&store), Some("off".to_owned()));
         let name = MemoryName::new("old-note").unwrap();
         assert_eq!(
@@ -228,7 +229,7 @@ mod tests {
         use rustymem_domain::RevealConfirm;
 
         let fresh = SqliteStore::open_in_memory().unwrap();
-        assert_eq!(fresh.schema_version().unwrap(), 4);
+        assert_eq!(fresh.schema_version().unwrap(), 5);
         assert_eq!(reveal_confirm(&fresh), None);
         assert_eq!(fresh.load().unwrap().reveal_confirm, RevealConfirm::On);
 

@@ -79,6 +79,7 @@ fn credential(name: &str, stored: bool) -> Credential {
         } else {
             SecretState::Absent
         },
+        binding: rustymem_domain::Binding::Open,
         created: Timestamp::from_unix_seconds(1),
         updated: Timestamp::from_unix_seconds(1),
     }

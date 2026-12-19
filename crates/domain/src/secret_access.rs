@@ -49,22 +49,29 @@ pub enum SecretAction {
     MigrateExport,
     /// `config set reveal-confirm off` turned approvals off.
     DisableConfirm,
+    /// `rustymem ssh` logged in to the credential's own host with it.
+    Ssh,
+    /// `cred bind NAME off` let `cred exec` use a bound credential again.
+    Unbind,
 }
 
 impl SecretAction {
     /// Whether the owner must approve the action even with `reveal-confirm` off: printing a
-    /// secret, sealing every secret into a bundle and turning approvals off always ask.
+    /// secret, sealing every secret into a bundle, turning approvals off and unbinding a
+    /// credential always ask.
     #[must_use]
     pub const fn always_asks(self) -> bool {
-        !matches!(self, Self::Exec)
+        !matches!(self, Self::Exec | Self::Ssh)
     }
 
     /// Every action, for parsing.
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 6] = [
         Self::Reveal,
         Self::Exec,
         Self::MigrateExport,
         Self::DisableConfirm,
+        Self::Ssh,
+        Self::Unbind,
     ];
 
     /// Parses a stored action name.
@@ -83,6 +90,8 @@ impl SecretAction {
             Self::Exec => "exec",
             Self::MigrateExport => "migrate-export",
             Self::DisableConfirm => "disable-confirm",
+            Self::Ssh => "ssh",
+            Self::Unbind => "unbind",
         }
     }
 }

@@ -38,6 +38,7 @@ pub(crate) struct CredentialView<'a> {
     user: Option<&'a str>,
     note: Option<&'a str>,
     has_secret: bool,
+    bound: bool,
 }
 
 /// One request for secrets from the log; it never holds a secret.
@@ -159,6 +160,7 @@ impl<'a> From<&'a Credential> for CredentialView<'a> {
                 .as_ref()
                 .map(rustymem_domain::Description::as_str),
             has_secret: credential.secret == SecretState::Stored,
+            bound: credential.binding == rustymem_domain::Binding::Bound,
         }
     }
 }

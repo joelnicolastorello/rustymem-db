@@ -12,8 +12,8 @@ use rustymem_domain::{
 use crate::error::AppError;
 use crate::views::{
     Approval, BinarySignature, ExportBundle, MemoryFilter, MemorySummary, MigrationPayload,
-    RawMapping, RawMemory, SearchQuery, SearchResults, SecretDelivery, SessionState, TopicSummary,
-    TranscriptDelta,
+    RawMapping, RawMemory, SearchQuery, SearchResults, SecretDelivery, SessionState, SshTarget,
+    TopicSummary, TranscriptDelta,
 };
 
 /// Stored memories.
@@ -87,6 +87,19 @@ pub trait ProgramRunner {
         program: &OsStr,
         args: &[OsString],
         delivery: &SecretDelivery,
+        secret: &SecretValue,
+    ) -> Result<u8, AppError>;
+}
+
+/// Logs in to a credential's own host with its password and runs one command there.
+pub trait SshConnector {
+    /// Runs `command` on `target` through ssh with a fixed command line that cannot start local
+    /// programs, and a minimal environment; the password goes only to ssh's prompt and the
+    /// output reaches ours with it hidden. Returns the exit code.
+    fn run(
+        &self,
+        target: &SshTarget,
+        command: &[OsString],
         secret: &SecretValue,
     ) -> Result<u8, AppError>;
 }

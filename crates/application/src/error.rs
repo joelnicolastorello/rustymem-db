@@ -61,4 +61,10 @@ pub enum Refusal {
     /// `cred exec` with a program that would print the secret or run code given on the command
     /// line (a shell, an interpreter or an environment printer).
     Program,
+    /// `cred exec` with a bound credential, or a new host, port, user or kind for one: only
+    /// `rustymem ssh` uses its secret, against the stored destination (decision 0022).
+    Bound,
+    /// `rustymem ssh` through the agent with a credential that is not bound: a sandboxed
+    /// assistant could have pointed it at another host (decision 0023).
+    Unbound,
 }

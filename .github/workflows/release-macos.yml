@@ -46,6 +46,8 @@ jobs:
           for target in aarch64-apple-darwin x86_64-apple-darwin; do
             rustup target add "$target"
             cargo build --release --locked -p rustymem-db --target "$target"
+            # Hardened runtime, so macOS ignores DYLD_INSERT_LIBRARIES for it (decision 0022).
+            codesign --force --sign - --identifier rustymem --options runtime "target/$target/release/rustymem"
             asset="rustymem-$target.tar.gz"
             tar -czf "$asset" -C "target/$target/release" rustymem -C "$GITHUB_WORKSPACE/scripts" rekey-keychain-macos.sh
             shasum -a 256 "$asset" | cut -d ' ' -f 1 > "$asset.sha256"

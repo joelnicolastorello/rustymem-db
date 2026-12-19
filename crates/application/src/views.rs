@@ -4,9 +4,9 @@ use std::fmt;
 use std::path::PathBuf;
 
 use rustymem_domain::{
-    Activity, Credential, CredentialName, Description, EnvVarName, IndexBudget, Memory, MemoryKind,
-    MemoryName, Pin, ResultLimit, SearchText, SecretValue, SessionProgress, Status, Timestamp,
-    TopicName,
+    Activity, Credential, CredentialName, Description, EnvVarName, Host, IndexBudget, Memory,
+    MemoryKind, MemoryName, Pin, Port, ResultLimit, SearchText, SecretValue, SessionProgress,
+    Status, Timestamp, TopicName, Username,
 };
 
 /// One line of a memory listing.
@@ -204,6 +204,14 @@ pub enum SecretDelivery {
     Variable(EnvVarName),
     /// On standard input, followed by a newline; the program reads nothing else there.
     StandardInput,
+}
+
+/// Where `rustymem ssh` logs in: the credential's stored host, port and user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshTarget {
+    pub host: Host,
+    pub port: Option<Port>,
+    pub username: Option<Username>,
 }
 
 /// Where `cred show --reveal` would print the secret.

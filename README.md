@@ -97,7 +97,7 @@ same binary and database:
 | Finding one fact | Full-text search, one line per hit | Read the file | Read the topic file | Search tool (often semantic, needs embeddings) |
 | Scope | One store for every project and agent on the machine | One repository | One project | One server |
 | Shared and reviewed by a team | No | Yes: history, review, permissions | No | Depends on the server |
-| Secrets | Keychain; used without being shown | Must never be there | Must never be there | Usually not handled |
+| Secrets | Keychain; used without being shown, and an SSH password can be bound to its own host | Must never be there | Must never be there | Usually not handled |
 | Needs | One binary | Git | Nothing | Often a runtime, a database or an embedding API |
 
 Use both: rules the team shares belong in the repository, where Git gives them history and review.
@@ -152,6 +152,19 @@ you can see one.**
   `********`. It refuses shells, interpreters, wrappers and programs that print their environment
   (`sh`, `python`, `env`, `printenv`, `sudo`, `xargs` and others), also behind `sshpass`.
   `--stdin` writes the secret to the program's standard input instead, for `sudo -S`.
+- **Logging in without choosing the program** (0.6.0). `rustymem ssh NAME -- COMMAND` runs one
+  command on the credential's stored host. rustymem builds the whole ssh command line (stored
+  host, port and user, no configuration file, so no `ProxyCommand`, `LocalCommand` or
+  `Match exec`; no keys, agents or forwardings); only the remote command is yours. The password
+  goes to ssh's prompt through sshpass from a system folder, never through `PATH`, a variable or
+  the command line; the child gets a minimal environment (no `DYLD_*`, `LD_*` or `SSH_ASKPASS`),
+  and the output hides the password. Standard input is not passed on, and sshpass must be
+  installed (Linux and macOS; not Windows).
+- **Credentials bound to their host** (0.6.0). `cred add NAME ... --bound` or
+  `cred bind NAME on` keeps a secret to its stored destination: `cred exec` refuses it, only
+  `rustymem ssh` uses it, and its host, port, user and kind can no longer change. So a tricked
+  assistant cannot send the password anywhere else, whatever text it read. Binding needs a host
+  and asks nobody; `cred bind NAME off` always asks you.
 - **Seeing is for you only.** `cred show --reveal` prints only to a terminal; through a pipe or a
   file, where an assistant reads, it refuses. Printing a secret, `migrate export` and turning
   approvals off always ask you, even with approvals off.
@@ -172,8 +185,11 @@ you can see one.**
   that echoes headers; the mask catches the secret only as it is), edit the database (turn
   approvals off, delete log rows), read the Linux Secret Service while it is unlocked, or build
   and sign its own binary with your developer identity, which the macOS keychain trusts like
-  rustymem. Against an assistant that sets out to do that, run it in a sandbox without keychain
-  access. Store only what you would let an assistant use: development and lab credentials, test
+  rustymem. The binding of a credential is kept in the database too, so editing the database
+  file lifts it. sshpass from `/usr/local/bin` or `/opt/homebrew/bin` sits in a folder your user
+  can write, so a program running as you could replace it. On macOS rustymem is signed with the
+  hardened runtime from 0.6.0, so `DYLD_INSERT_LIBRARIES` cannot load code into it. Against an
+  assistant that sets out to do these things, run it in a sandbox without keychain access. Store only what you would let an assistant use: development and lab credentials, test
   API keys, low-risk accounts; never banking, payment or recovery credentials.
 - **Memories come back in every session.** The index loaded at each session start is built from
   the database, and `show` and `find` print stored text. A memory that copied a web page, issue,
@@ -187,6 +203,63 @@ you can see one.**
   passphrase; keep that file as private as the keychain.
 - Found a vulnerability? Report it privately as [SECURITY.md](SECURITY.md) explains, never in a
   public issue.
+
+## Assistant in a sandbox (`rustymem agent`)
+
+The strongest setup needs no root: run the assistant in its sandbox without access to the
+database, and let `rustymem agent`, running as you outside the sandbox, answer it over a Unix
+socket only you can open (macOS and Linux). The sandboxed `rustymem` sends each command there.
+Through the agent the assistant gets memory commands, credential metadata, `cred bind` and
+`rustymem ssh` with **bound** credentials only; `cred exec`, `cred rm`, `migrate`, `export`,
+`import`, `backup`, `config set` and `--db` are refused. Approvals still ask you (Touch ID on
+macOS).
+
+1. Start the agent and keep it running: `rustymem agent` (a login item, a `launchd` agent or a
+   `systemd --user` service).
+2. Bind the credentials the assistant may use: `rustymem cred bind NAME on`.
+3. Claude Code, in `~/.claude/settings.json` (macOS paths; on Linux the folder is
+   `~/.local/share/rustymem-db`):
+
+```json
+{
+  "env": { "RUSTYMEM_AGENT": "/Users/YOU/Library/Application Support/rustymem-db/agent.sock" },
+  "sandbox": {
+    "enabled": true,
+    "allowUnsandboxedCommands": false,
+    "filesystem": {
+      "denyRead": [
+        "~/Library/Application Support/rustymem-db/memory.db",
+        "~/Library/Application Support/rustymem-db/memory.db-wal",
+        "~/Library/Application Support/rustymem-db/memory.db-shm",
+        "/folder/of/your/daily/backups"
+      ]
+    },
+    "network": {
+      "allowUnixSockets": ["~/Library/Application Support/rustymem-db/agent.sock"]
+    }
+  },
+  "permissions": {
+    "deny": [
+      "Read(~/Library/Application Support/rustymem-db/**)",
+      "Edit(~/Library/Application Support/rustymem-db/**)"
+    ]
+  }
+}
+```
+
+The `permissions` rules matter: Claude's Read and Edit tools run outside the sandbox. Hooks and
+MCP servers also run outside it, so they reach the database directly, as before.
+
+Limits: Claude Code's macOS sandbox lets commands reach the keychain service. rustymem's secrets
+answer only to programs signed like rustymem, but a program that builds and signs its own binary
+with your developer identity would get them; keep `codesign` out of reach of the assistant
+(`"permissions": {"deny": ["Bash(codesign:*)"]}`) and see `docs/PENDING.md`. In permission rules
+an absolute path starts with `//` (`Read(//Users/...)`); `~/` works too.
+
+Tried on macOS inside a real Claude Code sandbox (2.1.337) with these settings: memory search and
+`rustymem ssh` with a bound credential worked through the agent; an open credential, `cred exec`,
+the database file, the backup folder and `rustymem` without the agent were all refused; the
+keychain service answered. Not tried on Linux yet.
 
 ## Moving from auto memory
 
@@ -245,6 +318,8 @@ remove them with `rustymem cred rm <name>` or the system keychain app.
 | `cred add\|show\|list\|rm` | Credentials; `--secret-stdin` stores (piped, or typed without echo at a terminal), `show --reveal` prints only the secret, only to a terminal and after your approval. |
 | `cred log [-n N]` | The newest requests for secrets (1..50, default 20); never a secret. |
 | `cred exec <name> [--env VAR \| --stdin] -- <program> [args]` | Runs a program with the secret in `VAR` (default `RUSTYMEM_SECRET`) or, with `--stdin`, on its standard input; no shell, nothing on the command line, and the secret hidden as `********` in its output. Refuses shells, interpreters, wrappers and environment printers. Exits with the program's code. Other processes of your user can read a running program's environment. |
+| `cred bind <name> on\|off` | `on` keeps the secret to the stored host: only `rustymem ssh` uses it and its host, port, user and kind stay as they are; `off` always asks you. `cred add --bound` binds while saving. |
+| `ssh <name> -- <command> [args]` | Runs one command on the credential's own host over ssh with its password, through a command line rustymem builds; you choose only the remote command. Needs sshpass. Exits with the command's code. |
 | `mcp` | Serves memories (never credentials) to MCP clients over standard input and output; see Other clients. |
 | `config [get \| set <key> <value>]` | `autosave on\|off`, `autosave-threshold 5..1000`, `autosave-limit 0..20`, `index-budget 500..9000`, `backup-dir off\|<absolute folder>`, `backup-keep 1..365`, `reveal-confirm on\|off` (default `on`; see Security model), `mcp on\|off` (default `on`). |
 | `import <dir> [--map file] [--dry-run] [--replace]`, `export <dir>` | Markdown in and out; exports never contain secrets and go into a new or empty folder. |

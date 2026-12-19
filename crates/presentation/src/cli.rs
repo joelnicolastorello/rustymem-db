@@ -109,6 +109,32 @@ pub enum Command {
     Doctor,
     /// Serve memories to MCP clients over standard input and output; never credentials.
     Mcp,
+    /// Serve an assistant that runs in a sandbox without the database or the keychain.
+    ///
+    /// Listens on a Unix socket only you can open (macOS and Linux). Start the assistant with
+    /// `RUSTYMEM_AGENT` set to that socket: its `rustymem` then forwards each command here. The
+    /// agent runs memory commands, credential metadata, `cred bind` and `rustymem ssh` with bound
+    /// credentials; it refuses `cred exec`, `cred rm`, `migrate`, `export`, `import`, `backup`,
+    /// `config set` and `--db`. Approvals still ask you (Touch ID on macOS).
+    Agent {
+        /// The socket; by default `agent.sock` next to the default database.
+        #[arg(long, value_name = "PATH")]
+        socket: Option<PathBuf>,
+    },
+    /// Run one command on a credential's own host over ssh, logging in with its password.
+    ///
+    /// rustymem builds the whole ssh command line: the stored host, port and user, no
+    /// configuration file, no keys, agents or forwardings. Only the remote command is yours. The
+    /// password reaches ssh's prompt through sshpass (looked for in /usr/bin, /usr/local/bin and
+    /// /opt/homebrew/bin, never in PATH), and the output hides it. Standard input is not passed
+    /// on. Works with bound and open credentials.
+    #[command(after_help = "Example: rustymem ssh proxmox -- pct list")]
+    Ssh {
+        name: String,
+        /// The remote command and its arguments, after `--`.
+        #[arg(last = true, required = true, value_name = "COMMAND [ARGS]...")]
+        command: Vec<OsString>,
+    },
     /// Entry points for Claude Code hooks; they read the hook JSON from standard input.
     Hook {
         #[command(subcommand)]
@@ -221,6 +247,14 @@ pub enum CredAction {
     },
     /// Delete a credential and its secret.
     Rm { name: String },
+    /// Bind a credential to its host (`on`): only `rustymem ssh` uses its secret, and its host,
+    /// port, user and kind stay as stored. `off` lets `cred exec` use it again, after the owner
+    /// approves.
+    Bind {
+        name: String,
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
     /// Show the newest requests for secrets: when, what asked, for which credential and
     /// command, and whether the secret was handed out. Never shows a secret.
     Log {
@@ -271,6 +305,9 @@ pub struct CredArgs {
     /// the system keychain only.
     #[arg(long)]
     pub secret_stdin: bool,
+    /// Bind the secret to the host: only `rustymem ssh` may use it (see `cred bind`).
+    #[arg(long)]
+    pub bound: bool,
 }
 
 /// Settings subcommands.

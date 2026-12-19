@@ -40,7 +40,8 @@ build_and_sign() {
     say "Building rustymem."
     cargo build --release --locked -p rustymem-db --manifest-path "$ROOT/Cargo.toml"
     say "Signing with $IDENTITY."
-    codesign --force --sign "$IDENTITY" --identifier rustymem "$BUILT"
+    # Hardened runtime: macOS ignores DYLD_INSERT_LIBRARIES and similar for it (decision 0022).
+    codesign --force --sign "$IDENTITY" --identifier rustymem --options runtime "$BUILT"
     codesign --verify "$BUILT" || fail "the signature of the new build does not verify."
 }
 

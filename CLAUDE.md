@@ -20,6 +20,15 @@ is published.
   or the login password (`approval/owner.rs`, no terminal fallback); `cred exec` refuses the
   programs in `domain/src/exec_policy.rs` and masks the secret in the output
   (`infrastructure/src/programs/mask.rs`). Tests cannot reveal: they check refusals.
+- `rustymem ssh` and bound credentials (decision 0022, schema 5): the adapter
+  `infrastructure/src/programs/ssh.rs` builds the whole ssh command line (sshpass from system
+  folders, `-F none`, minimal environment); `cred exec` refuses a bound credential and `cred add`
+  cannot change its destination; `cred bind NAME off` always asks. macOS builds are signed with the
+  hardened runtime (`--options runtime`) in the install script and both macOS release paths.
+- `rustymem agent` (decision 0023): `infrastructure/src/agent/` (Unix socket, one JSON line per
+  message), allow list in `domain/src/agent_policy.rs`, wiring in `bootstrap/src/agent.rs`;
+  `RUSTYMEM_AGENT` makes `rustymem` forward, `RUSTYMEM_CALLER=agent` marks the children (ssh
+  then takes bound credentials only). Claude Code's macOS sandbox allows the keychain service.
 - `rustymem mcp` (`presentation/src/mcp/`) gets only memory ports, never credentials (decision 0021).
 - The index, `show` and `find` start with the line that marks stored text as data (decision 0017);
   index texts live in `messages/index.rs`.
@@ -42,7 +51,7 @@ is published.
 
 ## Published
 
-Public: https://github.com/joelnicolastorello/rustymem-db. Tag `v0.5.0` (2026-12-18) is the
+Public: https://github.com/joelnicolastorello/rustymem-db. Tag `v0.6.0` (2026-12-18) is the
 latest published release.
 Each `v*` tag runs `release.yml` (Linux and Windows) and `release-macos.yml` (both macOS archives
 on one runner, with provenance; it waits for a runner without holding anything up). If no macOS
@@ -71,3 +80,10 @@ local `verify.sh` runs.
   `cred exec` with refused programs and `--stdin`, `rustymem mcp`, the comparison table
   (decisions 0019 to 0021). Name check: `rustymem` and `rustymem-db` are free on crates.io and
   Homebrew; `williamw520/rustymem` on GitHub is an unrelated memcached client.
+- 2026-12-18, 0.6.0 (tagged `v0.6.0`): `rustymem ssh`, credentials bound to their host and the
+  hardened runtime on macOS, found missing while testing (`DYLD_INSERT_LIBRARIES` loaded into the
+  team-signed binary). Installed on the Mac (schema 5) and tried against Proxmox; backup of the
+  database and the 0.5.0 binary in `~/Documents/backups/rustymem-db/2026-12-18-antes-ssh/`.
+  Then `rustymem agent` for a sandboxed assistant (decision 0023), tried with integration tests
+  and by hand on the Mac, and inside a real Claude Code sandbox on the Mac (works; the keychain
+  service is reachable from that sandbox).

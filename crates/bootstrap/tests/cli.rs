@@ -390,7 +390,7 @@ fn credentials_keep_metadata_without_secrets() {
     sandbox.ok(&["cred", "add", "box", "--note", "lab server"]);
     let shown = sandbox.ok(&["cred", "show", "box"]);
     assert!(
-        shown.contains("host: 10.0.0.5\nport: 22\nuser: root\nsecret: none\nnote: lab server"),
+        shown.contains("user: root\nsecret: none\nbinding: open (cred bind NAME on keeps the secret to this host)\nnote: lab server"),
         "{shown}"
     );
     assert!(
@@ -472,7 +472,13 @@ fn a_new_database_asks_before_secrets_and_an_upgraded_one_keeps_its_choice() {
     // A database of schema 3 that never chose a value keeps the old default.
     let old = Sandbox::new();
     old.ok(&["list"]);
-    old.sql("DELETE FROM settings WHERE key = 'reveal-confirm'; PRAGMA user_version = 3;");
+    old.sql(
+        "DELETE FROM settings WHERE key = 'reveal-confirm';
+         DROP VIEW credential_rows;
+         ALTER TABLE credentials DROP COLUMN bound;
+         CREATE VIEW credential_rows AS SELECT 1;
+         PRAGMA user_version = 3;",
+    );
     assert_eq!(old.ok(&["config", "get", "reveal-confirm"]), "off\n");
 }
 
@@ -859,5 +865,72 @@ fn an_assistant_never_reads_a_secret_even_with_approvals_off() {
         assert_eq!(refused.status.code(), Some(6), "{shell:?}");
         assert!(String::from_utf8_lossy(&refused.stderr).contains("never gives a secret"));
     }
+    assert_eq!(sandbox.ok(&["cred", "log"]), "Nothing to list.\n");
+}
+
+#[test]
+fn a_bound_credential_keeps_its_host_and_never_reaches_cred_exec() {
+    let sandbox = Sandbox::new();
+    let added = sandbox.ok(&[
+        "cred", "add", "box", "-k", "ssh", "--host", "10.0.0.5", "-u", "root", "--bound",
+    ]);
+    assert!(added.contains("box"));
+    assert!(
+        sandbox
+            .ok(&["cred", "show", "box"])
+            .contains("bound to this host")
+    );
+    let exec = sandbox.run(&["cred", "exec", "box", "--", "/usr/bin/true"], None);
+    assert_eq!(exec.status.code(), Some(6));
+    assert!(String::from_utf8_lossy(&exec.stderr).contains("rustymem ssh"));
+    for change in [["--host", "evil.example"], ["-u", "admin"], ["-k", "http"]] {
+        let mut args = vec!["cred", "add", "box"];
+        args.extend_from_slice(&change);
+        assert_eq!(sandbox.code(&args), 6, "{change:?}");
+    }
+    assert!(
+        sandbox
+            .ok(&["cred", "show", "box"])
+            .contains("host: 10.0.0.5")
+    );
+    // The note may change: it is not part of the destination.
+    sandbox.ok(&["cred", "add", "box", "--note", "lab"]);
+}
+
+#[test]
+fn unbinding_needs_the_owner_and_binding_needs_a_host() {
+    let sandbox = Sandbox::new();
+    sandbox.ok(&["cred", "add", "box", "-k", "ssh", "--host", "10.0.0.5"]);
+    assert!(
+        sandbox
+            .ok(&["cred", "bind", "box", "on"])
+            .contains("credential bound")
+    );
+    // Nobody can be asked here (RUSTYMEM_APPROVAL=none), so the binding stays.
+    assert_eq!(sandbox.code(&["cred", "bind", "box", "off"]), 6);
+    assert!(
+        sandbox
+            .ok(&["cred", "show", "box", "--json"])
+            .contains("\"bound\":true")
+    );
+    assert!(
+        sandbox
+            .ok(&["cred", "log"])
+            .contains("unbind box, no-prompt")
+    );
+    sandbox.ok(&["cred", "add", "nohost", "-k", "ssh"]);
+    assert_eq!(sandbox.code(&["cred", "bind", "nohost", "on"]), 5);
+}
+
+#[test]
+fn rustymem_ssh_needs_a_host_a_command_and_a_secret() {
+    let sandbox = Sandbox::new();
+    sandbox.ok(&[
+        "cred", "add", "box", "-k", "ssh", "--host", "10.0.0.5", "--bound",
+    ]);
+    assert_eq!(sandbox.code(&["ssh", "box", "--", "uptime"]), 3);
+    assert_eq!(sandbox.code(&["ssh", "box"]), 2);
+    sandbox.ok(&["cred", "add", "nohost", "-k", "ssh"]);
+    assert_eq!(sandbox.code(&["ssh", "nohost", "--", "uptime"]), 5);
     assert_eq!(sandbox.ok(&["cred", "log"]), "Nothing to list.\n");
 }

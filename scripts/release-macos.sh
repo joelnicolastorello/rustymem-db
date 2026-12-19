@@ -57,6 +57,8 @@ trap 'rm -rf "$out"' EXIT
 for target in $missing; do
     rustup target add "$target" > /dev/null
     cargo build --release --locked -p rustymem-db --target "$target"
+    # Hardened runtime, so macOS ignores DYLD_INSERT_LIBRARIES for it (decision 0022).
+    codesign --force --sign - --identifier rustymem --options runtime "target/$target/release/rustymem"
     asset="rustymem-$target.tar.gz"
     tar -czf "$out/$asset" -C "target/$target/release" rustymem -C "$PWD/scripts" rekey-keychain-macos.sh
     shasum -a 256 "$out/$asset" | cut -d ' ' -f 1 > "$out/$asset.sha256"

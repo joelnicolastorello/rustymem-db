@@ -1,6 +1,7 @@
 //! Starts programs as child processes.
 
 mod mask;
+mod ssh;
 
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
@@ -25,45 +26,53 @@ impl ProgramRunner for ChildPrograms {
         delivery: &SecretDelivery,
         secret: &SecretValue,
     ) -> Result<u8, AppError> {
-        let failed = |error: std::io::Error| AppError::Program {
-            program: program.to_string_lossy().into_owned(),
-            detail: error.to_string(),
-        };
         let mut command = Command::new(program);
-        command
-            .args(args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        match delivery {
-            SecretDelivery::Variable(variable) => {
-                command.env(variable.as_str(), secret.expose());
-            }
-            SecretDelivery::StandardInput => {
-                command.stdin(Stdio::piped());
-            }
+        command.args(args);
+        if let SecretDelivery::Variable(variable) = delivery {
+            command.env(variable.as_str(), secret.expose());
         }
-        let mut child = command.spawn().map_err(failed)?;
-        if let Some(mut input) = child.stdin.take() {
-            // One short line fits the pipe, so this never waits; the pipe closes when dropped.
-            let line = zeroize::Zeroizing::new(format!("{}\n", secret.expose()));
-            input.write_all(line.as_bytes()).ok();
-        }
-        let hidden = secret.expose().as_bytes();
-        let out = child
-            .stdout
-            .take()
-            .map(|pipe| forward(pipe, std::io::stdout(), hidden));
-        let err = child
-            .stderr
-            .take()
-            .map(|pipe| forward(pipe, std::io::stderr(), hidden));
-        let status = child.wait().map_err(failed)?;
-        for copier in [out, err].into_iter().flatten() {
-            // A copier that failed lost only output; the exit code still tells how the run ended.
-            copier.join().ok();
-        }
-        Ok(exit_code(status))
+        let on_stdin = *delivery == SecretDelivery::StandardInput;
+        run_masked(command, program, on_stdin, secret)
     }
+}
+
+/// Starts the command with its output piped through the masker and, when asked, the secret and a
+/// newline on its standard input; returns its exit code.
+fn run_masked(
+    mut command: Command,
+    program: &OsStr,
+    on_stdin: bool,
+    secret: &SecretValue,
+) -> Result<u8, AppError> {
+    let failed = |error: std::io::Error| AppError::Program {
+        program: program.to_string_lossy().into_owned(),
+        detail: error.to_string(),
+    };
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    if on_stdin {
+        command.stdin(Stdio::piped());
+    }
+    let mut child = command.spawn().map_err(failed)?;
+    if let Some(mut input) = child.stdin.take() {
+        // One short line fits the pipe, so this never waits; the pipe closes when dropped.
+        let line = zeroize::Zeroizing::new(format!("{}\n", secret.expose()));
+        input.write_all(line.as_bytes()).ok();
+    }
+    let hidden = secret.expose().as_bytes();
+    let out = child
+        .stdout
+        .take()
+        .map(|pipe| forward(pipe, std::io::stdout(), hidden));
+    let err = child
+        .stderr
+        .take()
+        .map(|pipe| forward(pipe, std::io::stderr(), hidden));
+    let status = child.wait().map_err(failed)?;
+    for copier in [out, err].into_iter().flatten() {
+        // A copier that failed lost only output; the exit code still tells how the run ended.
+        copier.join().ok();
+    }
+    Ok(exit_code(status))
 }
 
 /// Copies a child's output to ours on a thread of its own, hiding the secret.
@@ -95,7 +104,7 @@ fn forward(
 }
 
 /// The exit code of a child; 128 plus the signal that ended it on Unix.
-fn exit_code(status: ExitStatus) -> u8 {
+pub(crate) fn exit_code(status: ExitStatus) -> u8 {
     if let Some(code) = status.code() {
         return u8::try_from(code).unwrap_or(1);
     }

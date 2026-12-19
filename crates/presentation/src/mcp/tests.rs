@@ -98,6 +98,7 @@ impl SearchIndex for World {
             username: None,
             note: None,
             secret: SecretState::Stored,
+            binding: rustymem_domain::Binding::Open,
             created: Timestamp::from_unix_seconds(0),
             updated: Timestamp::from_unix_seconds(0),
         };

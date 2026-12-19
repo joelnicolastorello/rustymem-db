@@ -1,5 +1,6 @@
 //! Domain of rustymem-db: values that only exist valid and the rules that decide with them.
 
+mod agent_policy;
 mod autosave;
 mod backup;
 mod credential;
@@ -15,6 +16,7 @@ mod shell;
 mod text;
 mod time;
 
+pub use agent_policy::{AgentVerdict, agent_verdict};
 pub use autosave::{
     Activity, AutosaveDecision, AutosaveMode, AutosavePolicy, Moment, ReminderLimit,
     ReminderThreshold, SessionId, SessionProgress, ToolCall,
@@ -23,8 +25,8 @@ pub use backup::{
     BackupDir, BackupKeep, BackupPolicy, DailyBackupName, backups_are_stale, expired_backups,
 };
 pub use credential::{
-    Credential, CredentialKind, CredentialName, DEFAULT_SECRET_VARIABLE, EnvVarName, Host, Port,
-    SecretState, SecretValue, Username,
+    Binding, Credential, CredentialKind, CredentialName, DEFAULT_SECRET_VARIABLE, EnvVarName, Host,
+    Port, SecretState, SecretValue, Username,
 };
 pub use error::{DomainError, Field, Reason};
 pub use exec_policy::refused_program;

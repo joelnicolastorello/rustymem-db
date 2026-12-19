@@ -17,7 +17,7 @@ LIMIT ?3";
 
 const CREDENTIALS: &str = r"
 SELECT r.name, r.topic, r.kind, r.host, r.port, r.username, r.note, r.has_secret,
-    r.created_at, r.updated_at
+    r.created_at, r.updated_at, r.bound
 FROM credential_search
 JOIN credential_rows AS r ON r.id = credential_search.rowid
 WHERE credential_search MATCH ?1

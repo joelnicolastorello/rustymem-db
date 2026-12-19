@@ -3,7 +3,7 @@
 use rustymem_application::{
     MemorySummary, SearchResults, SessionIndex, TopicContents, TopicSummary,
 };
-use rustymem_domain::{Credential, Memory, SecretState, SecretUse, SettingKey, Settings};
+use rustymem_domain::{Binding, Credential, Memory, SecretState, SecretUse, SettingKey, Settings};
 
 use crate::messages;
 
@@ -294,8 +294,12 @@ pub(crate) fn credential(credential: &Credential) -> String {
         SecretState::Stored => messages::SECRET_STORED,
         SecretState::Absent => messages::SECRET_ABSENT,
     };
+    let binding = match credential.binding {
+        Binding::Bound => messages::BINDING_BOUND,
+        Binding::Open => messages::BINDING_OPEN,
+    };
     format!(
-        "## cred {} [{} · {}]\nhost: {}\nport: {}\nuser: {}\nsecret: {secret}\nnote: {}\n",
+        "## cred {} [{} · {}]\nhost: {}\nport: {}\nuser: {}\nsecret: {secret}\nbinding: {binding}\nnote: {}\n",
         credential.name.as_str(),
         credential.topic.as_str(),
         credential.kind.as_str(),

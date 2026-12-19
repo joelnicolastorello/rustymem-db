@@ -1,5 +1,8 @@
 //! The `rustymem` binary: the only place that builds adapters and wires them to the command line.
 
+mod agent;
+
+use std::ffi::OsString;
 use std::process::ExitCode;
 
 use rustymem_application::AppError;
@@ -9,8 +12,9 @@ use rustymem_infrastructure::{
     default_database_path,
 };
 use rustymem_presentation::{
-    APPROVAL_ALLOW, APPROVAL_DENY, APPROVAL_TERMINAL_HINT, APPROVAL_TITLE, APPROVAL_YES,
-    Environment, NO_HOME, Services, approval_question, fail_startup, owner_reason, parse, run,
+    APPROVAL_ALLOW, APPROVAL_DENY, APPROVAL_TERMINAL_HINT, APPROVAL_TITLE, APPROVAL_YES, Cli,
+    Command, Environment, NO_HOME, Services, approval_question, fail_startup, owner_reason, parse,
+    run,
 };
 
 const KEYCHAIN_SERVICE: &str = "rustymem-db";
@@ -20,13 +24,22 @@ const APPROVAL_VARIABLE: &str = "RUSTYMEM_APPROVAL";
 
 // Parses the arguments, opens the database and runs the command.
 fn main() -> ExitCode {
-    let cli = match parse(std::env::args_os()) {
+    let raw: Vec<OsString> = std::env::args_os().collect();
+    let cli = match parse(raw.clone()) {
         Ok(cli) => cli,
         Err(code) => return code,
     };
+    if let Command::Agent { socket } = &cli.command {
+        return agent::serve(&cli, socket.as_deref());
+    }
+    agent::forward(&cli, &raw).unwrap_or_else(|| run_here(&cli))
+}
+
+// Opens the database and the keychain and runs the command in this process.
+fn run_here(cli: &Cli) -> ExitCode {
     let Some(path) = cli.db.clone().or_else(default_database_path) else {
         return fail_startup(
-            &cli,
+            cli,
             &AppError::Files {
                 detail: NO_HOME.to_owned(),
             },
@@ -35,7 +48,7 @@ fn main() -> ExitCode {
     let opened = SqliteStore::open(&path).and_then(|store| Ok((store.schema_version()?, store)));
     let (schema, store) = match opened {
         Ok(opened) => opened,
-        Err(error) => return fail_startup(&cli, &error),
+        Err(error) => return fail_startup(cli, &error),
     };
     let vault = KeyringVault::new(KEYCHAIN_SERVICE);
     let transcripts = JsonlTranscripts::new();
@@ -57,6 +70,7 @@ fn main() -> ExitCode {
         work: &store,
         clock: &SystemClock,
         programs: &ChildPrograms,
+        ssh: &ChildPrograms,
         signatures: &CodesignInspector,
         approver: &approver,
         secret_log: &store,
@@ -66,8 +80,9 @@ fn main() -> ExitCode {
         schema,
         version: env!("CARGO_PKG_VERSION"),
         codex_sandbox: std::env::var_os("CODEX_SANDBOX").is_some(),
+        via_agent: agent::is_caller(),
     };
-    run(&cli, &services, &environment)
+    run(cli, &services, &environment)
 }
 
 // The approver with the texts of the presentation layer.

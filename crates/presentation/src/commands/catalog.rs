@@ -6,11 +6,12 @@ use std::path::Path;
 use std::io::IsTerminal;
 
 use rustymem_application::{
-    AppError, ChangeSetting, CredentialQueries, DescribeTopic, ExecInput, ExecWithSecret,
-    IndexQueries, RemoveCredential, RevealSecret, SaveCredential, SaveCredentialInput, Screen,
-    SecretLogQuery, SettingsQuery, TopicQueries,
+    AppError, BindCredential, ChangeSetting, CredentialQueries, DescribeTopic, ExecInput,
+    ExecWithSecret, IndexQueries, RemoveCredential, RevealSecret, SaveCredential,
+    SaveCredentialInput, Screen, SecretLogQuery, SettingsQuery, SshInput, SshWithSecret,
+    TopicQueries,
 };
-use rustymem_domain::SettingKey;
+use rustymem_domain::{Binding, SettingKey};
 
 use super::{Services, secret_input};
 use crate::cli::{ConfigAction, CredAction, CredArgs, TopicAction};
@@ -116,6 +117,7 @@ pub(super) fn credentials(
                 Ok(render::secret_log(&entries))
             }
         }
+        CredAction::Bind { name, state } => bind(services, name, state),
         CredAction::Rm { name } => {
             RemoveCredential::new(services.credentials, services.secrets, services.work)
                 .execute(name)?;
@@ -149,6 +151,35 @@ pub(super) fn exec(
     .execute(&input)
 }
 
+/// `cred bind NAME on|off`: binding is free, unbinding asks the owner.
+fn bind(services: &Services<'_>, name: &str, state: &str) -> Result<String, AppError> {
+    let binding = if state == "on" {
+        Binding::Bound
+    } else {
+        Binding::Open
+    };
+    let gate = services.gate();
+    let credential =
+        BindCredential::new(services.credentials, &gate, services.clock).execute(name, binding)?;
+    Ok(messages::binding_changed(&credential))
+}
+
+/// `rustymem ssh`: runs one command on the credential's own host; returns its exit code.
+pub(super) fn ssh(
+    services: &Services<'_>,
+    name: &str,
+    command: &[OsString],
+    only_bound: bool,
+) -> Result<u8, AppError> {
+    let input = SshInput {
+        name: name.to_owned(),
+        command: command.to_vec(),
+        only_bound,
+    };
+    let gate = services.gate();
+    SshWithSecret::new(services.credentials, services.secrets, services.ssh, &gate).execute(&input)
+}
+
 /// `cred add`: the secret, if any, comes only from standard input or a prompt without echo.
 fn save_credential(services: &Services<'_>, args: &CredArgs) -> Result<String, AppError> {
     let secret = if args.secret_stdin {
@@ -165,6 +196,7 @@ fn save_credential(services: &Services<'_>, args: &CredArgs) -> Result<String, A
         username: args.user.clone(),
         note: args.note.clone(),
         secret,
+        bound: args.bound,
     };
     let credential = SaveCredential::new(
         services.credentials,

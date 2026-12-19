@@ -15,10 +15,10 @@ pub(crate) use index::{
     index_here, index_more, index_over_budget,
 };
 pub use secrets::{
-    APPROVAL_ALLOW, APPROVAL_DENY, APPROVAL_TERMINAL_HINT, APPROVAL_TITLE, APPROVAL_YES,
-    approval_question, owner_reason,
+    AGENT_NOT_UTF8, AGENT_REFUSED, AGENT_UNIX_ONLY, APPROVAL_ALLOW, APPROVAL_DENY,
+    APPROVAL_TERMINAL_HINT, APPROVAL_TITLE, APPROVAL_YES, approval_question, owner_reason,
 };
-pub(crate) use secrets::{not_approved, secret_use_line};
+pub(crate) use secrets::{binding_changed, not_approved, secret_use_line};
 
 /// Exit codes, shown after the help.
 pub(crate) const EXIT_CODES: &str = "Exit codes: 0 ok, 1 failure, 2 usage, 3 not found, 4 already exists, 5 invalid value or unusable migration bundle, 6 secret not approved.";
@@ -27,6 +27,9 @@ pub(crate) const NO_MATCHES: &str = "No matches. Try other words or `rustymem to
 pub(crate) const NOTHING_LISTED: &str = "Nothing to list.";
 pub(crate) const SECRET_STORED: &str =
     "in keychain (cred exec passes it to a program; --reveal prints it)";
+pub(crate) const BINDING_BOUND: &str =
+    "bound to this host (only rustymem ssh uses the secret; cred bind NAME off frees it)";
+pub(crate) const BINDING_OPEN: &str = "open (cred bind NAME on keeps the secret to this host)";
 pub(crate) const SECRET_ABSENT: &str = "none";
 const KEYCHAIN_OK: &str = "keychain: ok (store, read and delete)";
 const SANDBOX_HINT: &str = "the system keychain may be out of reach from this sandbox; run this command outside the sandbox";

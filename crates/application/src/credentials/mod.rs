@@ -1,13 +1,18 @@
 //! Credential use cases.
 
+mod bind;
 mod exec;
+#[cfg(test)]
+mod fakes;
 pub(crate) mod gate;
 mod probe;
 mod queries;
 mod remove;
 mod reveal;
 mod save;
+mod ssh;
 
+pub use bind::BindCredential;
 pub use exec::{ExecInput, ExecWithSecret};
 pub use gate::SecretGate;
 pub use probe::ProbeKeychain;
@@ -15,6 +20,7 @@ pub use queries::{CredentialQueries, SecretLogQuery};
 pub use remove::RemoveCredential;
 pub use reveal::RevealSecret;
 pub use save::{SaveCredential, SaveCredentialInput};
+pub use ssh::{SshInput, SshWithSecret};
 
 use rustymem_domain::{Credential, CredentialName};
 

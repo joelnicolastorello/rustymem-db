@@ -50,6 +50,15 @@ impl<'a> RevealSecret<'a> {
         self.release(name, SecretAction::Exec, Some(command))
     }
 
+    /// The secret for `rustymem ssh`, naming the login and command in the question and the log.
+    pub(crate) fn for_ssh(
+        &self,
+        name: &str,
+        command: CommandLine,
+    ) -> Result<SecretValue, AppError> {
+        self.release(name, SecretAction::Ssh, Some(command))
+    }
+
     // Checks that a secret is stored before asking, so nobody approves a request that cannot
     // succeed, then asks and reads it.
     fn release(

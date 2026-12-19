@@ -213,6 +213,17 @@ pub enum SecretState {
     Absent,
 }
 
+/// Where a credential's secret may go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Binding {
+    /// `cred exec` may hand it to a program the caller chooses.
+    #[default]
+    Open,
+    /// Only rustymem's own connections use it, and only against the stored host, port and user
+    /// (decision 0022).
+    Bound,
+}
+
 /// Access data of a server, service or device; the secret is kept in the keychain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Credential {
@@ -224,8 +235,29 @@ pub struct Credential {
     pub username: Option<Username>,
     pub note: Option<Description>,
     pub secret: SecretState,
+    pub binding: Binding,
     pub created: Timestamp,
     pub updated: Timestamp,
+}
+
+impl Credential {
+    /// Binds the secret to the stored destination; a credential without a host cannot be bound.
+    pub fn bind(&mut self) -> Result<(), DomainError> {
+        if self.host.is_none() {
+            return Err(DomainError::new(Field::Host, Reason::Empty));
+        }
+        self.binding = Binding::Bound;
+        Ok(())
+    }
+
+    /// Whether both reach the same place: kind, host, port and user.
+    #[must_use]
+    pub fn same_destination(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.host == other.host
+            && self.port == other.port
+            && self.username == other.username
+    }
 }
 
 #[cfg(test)]
