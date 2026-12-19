@@ -25,7 +25,10 @@ why things are the way they are.
   secret log tamper-evident.
 - Log the requests refused before anyone is asked (a pipe, a refused program); the log's schema
   allows only the four current outcomes.
-- An MCP client test against a real client (Codex, Cursor or Claude Desktop).
+- MCP with more clients: Claude Code on Debian 13 used it (2026-12-18); Codex, Cursor and Claude
+  Desktop not yet.
+- On Linux without a Secret Service, `doctor` prints the keyring library's message ("No default
+  store has been set") instead of saying plainly that there is no keychain.
 - Labels for GitHub issues.
 - Move `actions/checkout` to a release built for Node 24: the pinned v4.4.0 targets Node 20,
   which GitHub runners now force onto Node 24 with a warning.

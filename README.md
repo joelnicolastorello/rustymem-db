@@ -15,8 +15,9 @@ in the system keychain.
 > They do not cover the real keychains (Secret Service, Credential Manager), the real dialogs
 > (zenity, kdialog, the Windows message box) or the installers. Expect rough edges there, and
 > please open an issue if something breaks. Two newer parts are young even on macOS: the Touch ID
-> approvals have been tried on one Mac, and `rustymem mcp` has passed its own tests but has not
-> been used by a real MCP client yet.
+> approvals have been tried on one Mac, and `rustymem mcp` has been used by one real client so far
+> (Claude Code on Debian 13, in a container without a keychain, where the Linux binary of the
+> release ran fine).
 
 ## Why
 
