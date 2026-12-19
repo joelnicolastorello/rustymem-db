@@ -37,10 +37,17 @@ fn failure(error: Error) -> AppError {
 }
 
 impl SecretVault for KeyringVault {
+    // Stores the secret and reads it back, so a store that silently kept something else fails.
     fn store(&self, name: &CredentialName, secret: &SecretValue) -> Result<(), AppError> {
         self.entry(name)?
             .set_password(secret.expose())
-            .map_err(failure)
+            .map_err(failure)?;
+        match self.read(name)? {
+            Some(stored) if stored.expose() == secret.expose() => Ok(()),
+            _ => Err(AppError::SecretStore {
+                detail: "the secret store did not give back what was stored".to_owned(),
+            }),
+        }
     }
 
     fn read(&self, name: &CredentialName) -> Result<Option<SecretValue>, AppError> {

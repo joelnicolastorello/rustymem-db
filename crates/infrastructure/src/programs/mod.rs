@@ -1,5 +1,6 @@
 //! Starts programs as child processes.
 
+mod handover;
 mod mask;
 mod ssh;
 

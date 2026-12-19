@@ -21,11 +21,11 @@ const SSHPASS: [&str; 3] = [
 const SSH: &str = "/usr/bin/ssh";
 
 /// The only search path the child gets.
-const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+pub(super) const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
 /// Variables passed on from our environment; nothing else is (no `DYLD_*`, `LD_*` or
 /// `SSH_ASKPASS`).
-const KEPT: [&str; 4] = ["HOME", "USER", "LOGNAME", "LANG"];
+pub(super) const KEPT: [&str; 4] = ["HOME", "USER", "LOGNAME", "LANG"];
 
 /// No configuration file is read (`-F none`), so `ProxyCommand`, `LocalCommand` and `Match exec`
 /// cannot start a local program; these options also turn off keys, agents and forwardings.

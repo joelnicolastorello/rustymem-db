@@ -53,25 +53,29 @@ pub enum SecretAction {
     Ssh,
     /// `cred bind NAME off` let `cred exec` use a bound credential again.
     Unbind,
+    /// `cred handover --to BINARY` gave every secret to a new build, which stores them as its
+    /// own (decision 0024).
+    Handover,
 }
 
 impl SecretAction {
     /// Whether the owner must approve the action even with `reveal-confirm` off: printing a
-    /// secret, sealing every secret into a bundle, turning approvals off and unbinding a
-    /// credential always ask.
+    /// secret, sealing every secret into a bundle, turning approvals off, unbinding a
+    /// credential and handing secrets to another binary always ask.
     #[must_use]
     pub const fn always_asks(self) -> bool {
         !matches!(self, Self::Exec | Self::Ssh)
     }
 
     /// Every action, for parsing.
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Reveal,
         Self::Exec,
         Self::MigrateExport,
         Self::DisableConfirm,
         Self::Ssh,
         Self::Unbind,
+        Self::Handover,
     ];
 
     /// Parses a stored action name.
@@ -92,6 +96,7 @@ impl SecretAction {
             Self::DisableConfirm => "disable-confirm",
             Self::Ssh => "ssh",
             Self::Unbind => "unbind",
+            Self::Handover => "handover",
         }
     }
 }

@@ -1,24 +1,23 @@
 #!/bin/sh
 # rekey-keychain-macos: moves the keychain secrets of rustymem-db from one binary to another.
 #
-# On macOS each keychain item trusts only the exact binary that created it; a locally built
-# binary is identified by the hash of its code, so a rebuilt one would get a password prompt for
-# every secret. This script reads each secret with the old binary, deletes its item, stores it
-# again with the new binary and checks it, so the new binary reads them without prompts.
-# Builds signed by the same Apple team share their items, so between them there is nothing to do.
+# On macOS each keychain item trusts only the binary that created it: an ad-hoc signed build by
+# the hash of its code, so a new build would get a password prompt for every secret (decision
+# 0024). This script moves each secret to the new build, which then owns it. Only the old binary
+# may delete its items, and only from the place it was installed, so run it before replacing
+# that binary (the install scripts do).
 #
 # Usage: sh scripts/rekey-keychain-macos.sh OLD_BINARY NEW_BINARY
-#   OLD_BINARY  the binary that saved the secrets; keep a copy before installing a new build.
-#   NEW_BINARY  the binary that will read them from now on.
-# Credential names come from the database that NEW_BINARY opens (RUSTYMEM_DB applies). That
-# database is only read; the work uses two throwaway databases. Secrets are never printed, never
-# passed as command arguments and never written to disk.
+#   OLD_BINARY  the installed binary, still in its place.
+#   NEW_BINARY  the build that will read the secrets from now on (any path; its code counts).
+# From 0.7.0 the old build does it with `cred handover`, after one approval (Touch ID or the
+# login password). From 0.5.0 to 0.6.x it uses `cred exec --stdin` with a copy of the database
+# (bound credentials are refused and listed); older builds print each secret into the script.
+# Secrets are never printed to the screen, passed as command arguments or written to disk.
 #
 # Each secret moves as one step that signals cannot cut; Ctrl-C stops after the current one.
 # Moved names are listed in ~/.local/state/rustymem-db, so running the script again goes on
-# where it stopped. If OLD_BINARY is not the build that saved the secrets, macOS asks for the
-# keychain password at the first one: press Ctrl-C and pass the right binary.
-
+# where it stopped.
 set -eu
 
 # Prints one progress line.
@@ -78,11 +77,48 @@ move_secret() {
     fi
 }
 
+# Moves one secret with `cred exec --stdin` (0.5.0 and 0.6.x, which print a secret only to a
+# terminal). Only the old build may delete its item, so: the old build hands the secret to the
+# new one under a temporary name, deletes its own item, and the new build stores it again under
+# the real name.
+exec_one() {
+    temp="rekey-$1"
+    status=0
+    "$OLD" --db "$OLD_DB" cred exec "$1" --stdin -- "$NEW" --db "$NEW_DB" cred add "$temp" \
+        --secret-stdin >/dev/null 2>&1 || status=$?
+    case $status in
+    0) ;;
+    3)
+        without=$((without + 1))
+        return 0
+        ;;
+    6)
+        refused="$refused $1"
+        return 0
+        ;;
+    *) fail "could not move the secret of $1 (exit code $status)." ;;
+    esac
+    "$OLD" --db "$OLD_DB" cred rm "$1" >/dev/null 2>&1 ||
+        fail "the old build could not delete its item of $1; the new build holds it as $temp."
+    "$NEW" --db "$NEW_DB" cred exec "$temp" --stdin -- "$NEW" --db "$SPARE_DB" cred add "$1" \
+        --secret-stdin >/dev/null 2>&1 ||
+        fail "the new build could not store $1; it still holds it as $temp."
+    "$NEW" --db "$NEW_DB" cred rm "$temp" >/dev/null 2>&1 || true
+    printf '%s\n' "$1" >>"$DONE"
+    moved=$((moved + 1))
+}
+
 # Moves one secret; a credential without one, or already moved, is skipped.
 rekey_one() {
     name=$1
     if grep -qxF -- "$name" "$DONE"; then
         already=$((already + 1))
+        return 0
+    fi
+    if [ "$MODE" = exec ]; then
+        trap '' INT TERM HUP
+        exec_one "$name"
+        trap 'stop=1' INT TERM HUP
         return 0
     fi
     "$OLD" --db "$OLD_DB" cred add "$name" >/dev/null ||
@@ -125,6 +161,11 @@ main() {
     check_binaries "$@"
     OLD=$1
     NEW=$2
+    # From 0.7.0 the old build hands everything over itself, after one approval (decision 0024).
+    if "$OLD" cred handover --help >/dev/null 2>&1; then
+        "$OLD" cred handover --to "$NEW" || fail "the old build did not hand the secrets over."
+        exit 0
+    fi
     umask 077
     state="${XDG_STATE_HOME:-$HOME/.local/state}/rustymem-db"
     mkdir -p "$state"
@@ -135,7 +176,18 @@ main() {
     trap 'stop=1' INT TERM HUP
     OLD_DB="$WORK/old.db"
     NEW_DB="$WORK/new.db"
-    names=$("$NEW" cred list | sed -n 's/^\* cred \([^ ]*\) .*/\1/p')
+    MODE=reveal
+    if "$OLD" cred exec --help 2>/dev/null | grep -q -- '--stdin'; then
+        # The old build reads a copy of the database, which the new one has not upgraded yet.
+        MODE=exec
+        "$OLD" backup "$OLD_DB" >/dev/null || fail "the old build could not copy its database."
+        cp "$OLD_DB" "$NEW_DB"
+        SPARE_DB="$WORK/spare.db"
+        names=$("$OLD" --db "$OLD_DB" cred list | sed -n 's/^\* cred \([^ ]*\) .*/\1/p')
+    else
+        names=$("$NEW" cred list | sed -n 's/^\* cred \([^ ]*\) .*/\1/p')
+    fi
+    refused=''
     moved=0
     already=0
     without=0
@@ -146,6 +198,10 @@ main() {
     done
     rm -f "$DONE"
     say "Done: $moved secrets moved, $already moved before, $without credentials without a secret."
+    if [ -n "$refused" ]; then
+        say "Not moved (bound to their host, or refused):$refused. Free each with the old build"
+        say "(cred bind NAME off) and run this again, or store it again with the new one."
+    fi
 }
 
 main "$@"

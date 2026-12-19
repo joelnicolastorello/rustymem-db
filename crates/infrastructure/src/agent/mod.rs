@@ -20,5 +20,8 @@ pub const CALLER_VARIABLE: &str = "RUSTYMEM_CALLER";
 /// The value of [`CALLER_VARIABLE`] for commands the agent runs.
 pub const CALLER_AGENT: &str = "agent";
 
+/// Names the agent's own database for every command it runs, whatever the caller's environment.
+pub(crate) const DATABASE_VARIABLE: &str = "RUSTYMEM_DB";
+
 /// Largest request or line accepted: arguments and standard input together.
 const MAX_LINE: u64 = 1024 * 1024;

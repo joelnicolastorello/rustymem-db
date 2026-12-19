@@ -7,7 +7,7 @@ use std::io::IsTerminal;
 
 use rustymem_application::{
     AppError, BindCredential, ChangeSetting, CredentialQueries, DescribeTopic, ExecInput,
-    ExecWithSecret, IndexQueries, RemoveCredential, RevealSecret, SaveCredential,
+    ExecWithSecret, HandOverSecrets, IndexQueries, RemoveCredential, RevealSecret, SaveCredential,
     SaveCredentialInput, Screen, SecretLogQuery, SettingsQuery, SshInput, SshWithSecret,
     TopicQueries,
 };
@@ -118,6 +118,7 @@ pub(super) fn credentials(
             }
         }
         CredAction::Bind { name, state } => bind(services, name, state),
+        CredAction::Handover { to, names } => handover(services, to, names),
         CredAction::Rm { name } => {
             RemoveCredential::new(services.credentials, services.secrets, services.work)
                 .execute(name)?;
@@ -162,6 +163,22 @@ fn bind(services: &Services<'_>, name: &str, state: &str) -> Result<String, AppE
     let credential =
         BindCredential::new(services.credentials, &gate, services.clock).execute(name, binding)?;
     Ok(messages::binding_changed(&credential))
+}
+
+/// `cred handover`: gives every stored secret to the new build at `to`.
+fn handover(services: &Services<'_>, to: &Path, names: &[String]) -> Result<String, AppError> {
+    let binary = std::fs::canonicalize(to).map_err(|error| AppError::Files {
+        detail: format!("{}: {error}", to.display()),
+    })?;
+    let gate = services.gate();
+    let outcome = HandOverSecrets::new(
+        services.credentials,
+        services.secrets,
+        services.receiver,
+        &gate,
+    )
+    .execute(&binary, names)?;
+    Ok(messages::handed_over(&outcome))
 }
 
 /// `rustymem ssh`: runs one command on the credential's own host; returns its exit code.

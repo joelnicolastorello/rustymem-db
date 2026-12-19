@@ -12,7 +12,7 @@ use rustymem_application::AppError;
 use rustymem_domain::{AgentVerdict, agent_verdict};
 
 use super::protocol::{Frame, Request, receive, send};
-use super::{AGENT_VARIABLE, CALLER_AGENT, CALLER_VARIABLE};
+use super::{AGENT_VARIABLE, CALLER_AGENT, CALLER_VARIABLE, DATABASE_VARIABLE};
 use crate::programs::exit_code;
 
 /// Exit code sent for a refused command: the one of a secret not handed out.
@@ -20,20 +20,23 @@ const REFUSED: u8 = 6;
 /// Exit code sent for a request that is not one.
 const MALFORMED: u8 = 2;
 
-/// Serves one socket with one binary; `refused` is the text sent for a refused command.
+/// Serves one socket with one binary and one database; `refused` is the text sent for a
+/// refused command.
 pub struct AgentServer {
     socket: PathBuf,
     binary: PathBuf,
+    database: PathBuf,
     refused: &'static str,
 }
 
 impl AgentServer {
     /// Prepares the server; nothing is opened yet.
     #[must_use]
-    pub fn new(socket: PathBuf, binary: PathBuf, refused: &'static str) -> Self {
+    pub fn new(socket: PathBuf, binary: PathBuf, database: PathBuf, refused: &'static str) -> Self {
         Self {
             socket,
             binary,
+            database,
             refused,
         }
     }
@@ -62,16 +65,22 @@ impl AgentServer {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
             let binary = self.binary.clone();
+            let database = self.database.clone();
             let refused = self.refused;
             // A connection that fails only loses its own answer.
-            std::thread::spawn(move || handle(stream, &binary, refused).ok());
+            std::thread::spawn(move || handle(stream, &binary, &database, refused).ok());
         }
         Ok(())
     }
 }
 
 /// Answers one request: refused, or run with its output streamed back.
-fn handle(stream: UnixStream, binary: &Path, refused: &str) -> std::io::Result<()> {
+fn handle(
+    stream: UnixStream,
+    binary: &Path,
+    database: &Path,
+    refused: &str,
+) -> std::io::Result<()> {
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
     let Ok(Some(request)) = receive::<Request>(&mut reader) else {
@@ -84,6 +93,7 @@ fn handle(stream: UnixStream, binary: &Path, refused: &str) -> std::io::Result<(
     let mut child = Command::new(binary)
         .args(&request.args)
         .env_remove(AGENT_VARIABLE)
+        .env(DATABASE_VARIABLE, database)
         .env(CALLER_VARIABLE, CALLER_AGENT)
         .stdin(if stdin { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())

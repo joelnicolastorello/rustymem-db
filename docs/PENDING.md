@@ -15,13 +15,12 @@ why things are the way they are.
 
 ## To do
 
-- Try `rustymem agent` inside a real Claude Code sandbox on Linux (bubblewrap ignores
-  `allowUnixSockets`; check that the socket is reachable there). On macOS it works (2026-12-18);
-  one of five `rustymem ssh` runs through it was refused by the server once and never again.
-- Sign macOS builds with a certificate made only for rustymem, whose private key asks before each
-  use, and bind the keychain items to that certificate instead of the developer team: then a
-  program that signs its own binary with the developer identity no longer reads the secrets
-  (Claude Code's macOS sandbox allows the keychain service). Needs one rekey of every item.
+- Linux sandbox: check that denying the session bus socket keeps a sandboxed program away from
+  the Secret Service while `allowAllUnixSockets` is on, and try the agent on a Linux desktop
+  (tried only in an LXC container, 2026-12-19). One of five `rustymem ssh` runs through the macOS
+  agent was refused by the server once and never again.
+- `cred handover` stores back a secret the new build could not take; if that store fails too,
+  the secret is gone (never seen; the error names it).
 - A `launchd` and `systemd --user` file that keeps `rustymem agent` running.
 - Windows: Windows Hello for approvals (`UserConsentVerifier`) and secrets encrypted with a
   Hello-protected key (`KeyCredentialManager`), no administrator needed; a named pipe for the agent.
@@ -61,8 +60,11 @@ why things are the way they are.
 - `cred exec` hides the secret only as it is: a program told to print it reversed or encoded
   leaks it, and so can an allowed program with a shell escape (psql's `\!`, an ssh
   `ProxyCommand`). The refused-program list is a speed bump, not a sandbox (decision 0020).
-- A program running as the user can sign its own binary with the same developer identity, which
-  the macOS keychain trusts like rustymem (decision 0019).
+- On macOS any program of the user can delete rustymem's keychain items without a prompt; it
+  cannot read them (decision 0024). `RUSTYMEM_SIGN_IDENTITY` brings back the older, weaker
+  binding to a signing identity.
+- On Linux, `rustymem doctor` without a Secret Service says "No default store has been set"
+  (the keyring library's wording).
 - Touch ID approvals need a window session: over SSH into the Mac every approval is refused.
 - Linux and Windows approvals are a dialog or the terminal, which a program can answer.
 

@@ -45,13 +45,15 @@ is published.
 
 - Never run a development build against the real database: use `--db` or `RUSTYMEM_DB` with a
   throwaway file (on 2026-12-17 a `cargo run -- index` moved the real database to schema 2).
-- On macOS, after installing an ad-hoc signed build, run `scripts/rekey-keychain-macos.sh` with a
-  copy of the old binary (decision 0009), or every secret asks for the login password;
-  `scripts/install-local-macos.sh` signs with the team identity and needs no move (decision 0011).
+- On macOS every build is signed ad hoc, so each keychain secret trusts only the exact installed
+  binary (decision 0024). Install with `scripts/install-local-macos.sh`: it moves the secrets
+  with `rekey-keychain-macos.sh` (`cred handover`, one Touch ID) **before** replacing the binary,
+  because only the installed build, in its place, may delete its items. Never move a secret
+  from a copy of the old binary.
 
 ## Published
 
-Public: https://github.com/joelnicolastorello/rustymem-db. Tag `v0.6.0` (2026-12-18) is the
+Public: https://github.com/joelnicolastorello/rustymem-db. Tag `v0.7.0` (2026-12-19) is the
 latest published release.
 Each `v*` tag runs `release.yml` (Linux and Windows) and `release-macos.yml` (both macOS archives
 on one runner, with provenance; it waits for a runner without holding anything up). If no macOS
@@ -87,3 +89,9 @@ local `verify.sh` runs.
   Then `rustymem agent` for a sandboxed assistant (decision 0023), tried with integration tests
   and by hand on the Mac, and inside a real Claude Code sandbox on the Mac (works; the keychain
   service is reachable from that sandbox).
+- 2026-12-19, 0.7.0 (tagged `v0.7.0`; built and tested in LXC 107, 189 tests, which found the
+  `agent --db` bug, fixed before the tag): ad-hoc signing and `cred handover` (decision 0024, schema
+  6), so a binary signed with the developer identity no longer reads the secrets. The owner's 81
+  secrets moved from 0.6.0 with no prompt; backup of the database and the 0.6.0 binary in
+  `~/Documents/backups/rustymem-db/2026-12-19-antes-traspaso/`. The agent tried in Claude Code's
+  Linux sandbox in LXC 107 (needs `allowAllUnixSockets` and `enableWeakerNestedSandbox`).

@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.7.0 (2026-12-19)
+
+- macOS: every build is signed ad hoc, so each keychain secret answers only to the exact
+  installed binary (its code hash). Before, local builds were signed with the developer identity
+  and any program signed with it, which a sandboxed assistant could build, read the secrets
+  without a prompt (decision 0024).
+- New `cred handover --to BINARY [NAME...]`: the installed build gives every stored secret to a
+  new build after one approval (Touch ID or the login password), deleting its own item first and
+  storing back what the new build could not take. Logged as `handover`; schema 6. Refused
+  through `rustymem agent`.
+- `install.sh` and `install-local-macos.sh` move the secrets before replacing the binary and
+  replace nothing when a move fails; `rekey-keychain-macos.sh` uses `cred handover` (0.7.0 on),
+  `cred exec --stdin` (0.5.0 and 0.6.x, which no longer print a secret into a script) or the old
+  reveal.
+- The keychain adapter reads each stored secret back and fails if it differs.
+- Fixed: `rustymem agent --db FILE` served the default database to the commands it forwarded;
+  it now passes its own database to every one (found testing on Linux).
+- README: `rustymem agent` inside Claude Code's Linux sandbox (needs `allowAllUnixSockets`, and
+  `enableWeakerNestedSandbox` in a container; tried in an LXC container) and the session bus risk
+  that setting opens.
+
 ## 0.6.0 (2026-12-18)
 
 - New `rustymem ssh NAME -- COMMAND`: runs one command on the credential's own host. rustymem

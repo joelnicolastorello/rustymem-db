@@ -183,9 +183,8 @@ you can see one.**
   person at your computer; they are not a sandbox. A program running as you can still tell an
   allowed program to leak a secret in a changed form (psql's `\!`, an ssh `ProxyCommand`, a server
   that echoes headers; the mask catches the secret only as it is), edit the database (turn
-  approvals off, delete log rows), read the Linux Secret Service while it is unlocked, or build
-  and sign its own binary with your developer identity, which the macOS keychain trusts like
-  rustymem. The binding of a credential is kept in the database too, so editing the database
+  approvals off, delete log rows), read the Linux Secret Service while it is unlocked, or delete
+  keychain items (macOS asks before reading an item, not before deleting it). The binding of a credential is kept in the database too, so editing the database
   file lifts it. sshpass from `/usr/local/bin` or `/opt/homebrew/bin` sits in a folder your user
   can write, so a program running as you could replace it. On macOS rustymem is signed with the
   hardened runtime from 0.6.0, so `DYLD_INSERT_LIBRARIES` cannot load code into it. Against an
@@ -250,16 +249,24 @@ macOS).
 The `permissions` rules matter: Claude's Read and Edit tools run outside the sandbox. Hooks and
 MCP servers also run outside it, so they reach the database directly, as before.
 
-Limits: Claude Code's macOS sandbox lets commands reach the keychain service. rustymem's secrets
-answer only to programs signed like rustymem, but a program that builds and signs its own binary
-with your developer identity would get them; keep `codesign` out of reach of the assistant
-(`"permissions": {"deny": ["Bash(codesign:*)"]}`) and see `docs/PENDING.md`. In permission rules
-an absolute path starts with `//` (`Read(//Users/...)`); `~/` works too.
+Claude Code's macOS sandbox lets commands reach the keychain service. From 0.7.0 each secret
+answers only to the exact rustymem binary that holds it (its code hash), so a program the
+assistant builds, even one signed with your developer identity, gets a password prompt instead
+(decision 0024). In permission rules an absolute path starts with `//` (`Read(//Users/...)`);
+`~/` works too.
 
-Tried on macOS inside a real Claude Code sandbox (2.1.337) with these settings: memory search and
-`rustymem ssh` with a bound credential worked through the agent; an open credential, `cred exec`,
-the database file, the backup folder and `rustymem` without the agent were all refused; the
-keychain service answered. Not tried on Linux yet.
+On Linux, Claude Code's sandbox blocks Unix sockets and ignores `allowUnixSockets`; the agent is
+reached only with `"network": {"allowAllUnixSockets": true}`, and inside a container also
+`"enableWeakerNestedSandbox": true` (weaker, as its name says). `allowAllUnixSockets` also opens
+the session bus, through which a sandboxed program could ask the Secret Service for any secret
+while it is unlocked: add the bus socket (`/run/user/UID/bus`) to `denyRead` and check it on your
+system.
+
+Tried inside real Claude Code sandboxes with these settings: on macOS (2.1.337) memory search and
+`rustymem ssh` with a bound credential worked through the agent, and an open credential,
+`cred exec`, the database file, the backup folder and `rustymem` without the agent were refused;
+on Debian 13 in an LXC container (2.1.347) the same, with the two Linux settings above. The bus
+socket rule is not tried yet.
 
 ## Moving from auto memory
 
@@ -343,14 +350,15 @@ start hook says so in its output instead.
 
 - macOS Keychain, Windows Credential Manager and the Linux Secret Service are supported.
 - No keychain password prompt in normal use (the approval dialog of the Security model is
-  separate). On macOS an ad-hoc signed binary (the release downloads and
-  plain `cargo` builds) is known to the keychain only by its code hash, so a new version would
-  ask for the keychain password once per secret. `install.sh` avoids that: it keeps the binary
-  it replaces and moves every secret to the new one with `rekey-keychain-macos.sh`. If a move
-  stops, run the command it prints; it goes on where it stopped.
-- Building from source on macOS: `sh scripts/install-local-macos.sh` builds, signs with your
-  Apple Development identity (Xcode creates one for any Apple account) and installs. Builds
-  signed by the same team read the secrets without prompts, so later updates move nothing.
+  separate). On macOS every build is signed ad hoc, so the keychain knows it only by its code
+  hash: no other program reads the secrets without a prompt, but a new version must take them
+  over. `install.sh` and `install-local-macos.sh` do it before replacing the binary: the
+  installed one hands every secret to the new one (`cred handover`, one Touch ID approval; from
+  0.6 and older, `rekey-keychain-macos.sh` moves them without asking). If a move stops, nothing
+  is replaced; run the command it prints, it goes on where it stopped.
+- Building from source on macOS: `sh scripts/install-local-macos.sh` builds, signs ad hoc with
+  the hardened runtime, moves the secrets and installs. `RUSTYMEM_SIGN_IDENTITY` signs with an
+  identity instead, which every build of that identity can then read (weaker).
 - Headless Linux without a Secret Service has no keychain: `cred add --secret-stdin` fails with a
   clear error and saves nothing; credentials without a secret still work. `doctor` tells you
   which case you are in.

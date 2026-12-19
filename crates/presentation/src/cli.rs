@@ -255,6 +255,16 @@ pub enum CredAction {
         #[arg(value_parser = ["on", "off"])]
         state: String,
     },
+    /// Give every stored secret to a new build of rustymem installed at BINARY, which keeps them
+    /// as its own; always asks the owner. On macOS the keychain then trusts that exact binary
+    /// and no other build, even one signed with the same identity. The install scripts run it.
+    Handover {
+        /// The new rustymem binary.
+        #[arg(long)]
+        to: PathBuf,
+        /// Only these credentials (by default every one with a stored secret).
+        names: Vec<String>,
+    },
     /// Show the newest requests for secrets: when, what asked, for which credential and
     /// command, and whether the secret was handed out. Never shows a secret.
     Log {

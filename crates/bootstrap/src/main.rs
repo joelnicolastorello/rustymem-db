@@ -71,6 +71,7 @@ fn run_here(cli: &Cli) -> ExitCode {
         clock: &SystemClock,
         programs: &ChildPrograms,
         ssh: &ChildPrograms,
+        receiver: &ChildPrograms,
         signatures: &CodesignInspector,
         approver: &approver,
         secret_log: &store,

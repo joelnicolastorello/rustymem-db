@@ -206,6 +206,14 @@ pub enum SecretDelivery {
     StandardInput,
 }
 
+/// What `cred handover` did: the credentials whose secret the new build now holds, and those
+/// it could not take, which stay with this build.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HandedOver {
+    pub moved: Vec<CredentialName>,
+    pub failed: Vec<CredentialName>,
+}
+
 /// Where `rustymem ssh` logs in: the credential's stored host, port and user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshTarget {

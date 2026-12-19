@@ -19,13 +19,16 @@ struct Agent {
 }
 
 impl Agent {
+    // The database is named with `--db`, never through the environment, as a person starts it.
     fn start() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("a.sock");
         let child = Command::new(BINARY)
             .args(["agent", "--socket"])
             .arg(&socket)
-            .env("RUSTYMEM_DB", dir.path().join("memory.db"))
+            .arg("--db")
+            .arg(dir.path().join("memory.db"))
+            .env("RUSTYMEM_DB", dir.path().join("default.db"))
             .env("RUSTYMEM_APPROVAL", "none")
             .env_remove("RUSTYMEM_AGENT")
             .stdout(Stdio::null())
@@ -90,8 +93,10 @@ fn memory_commands_reach_the_agents_database() {
     ]);
     assert!(agent.ok(&["find", "wsus"]).contains("WSUS server"));
     assert!(agent.ok(&["show", "wsus"]).contains("on .246"));
-    // The forwarded commands used the agent's database, not the one in the caller's environment.
+    // The forwarded commands used the agent's own database: not the caller's, not a default one.
+    assert!(agent.dir.path().join("memory.db").exists());
     assert!(!agent.dir.path().join("elsewhere.db").exists());
+    assert!(!agent.dir.path().join("default.db").exists());
     assert_eq!(agent.run(&["show", "missing"], None).status.code(), Some(3));
 }
 

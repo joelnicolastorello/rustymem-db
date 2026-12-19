@@ -5,6 +5,7 @@ mod exec;
 #[cfg(test)]
 mod fakes;
 pub(crate) mod gate;
+mod handover;
 mod probe;
 mod queries;
 mod remove;
@@ -15,6 +16,7 @@ mod ssh;
 pub use bind::BindCredential;
 pub use exec::{ExecInput, ExecWithSecret};
 pub use gate::SecretGate;
+pub use handover::HandOverSecrets;
 pub use probe::ProbeKeychain;
 pub use queries::{CredentialQueries, SecretLogQuery};
 pub use remove::RemoveCredential;

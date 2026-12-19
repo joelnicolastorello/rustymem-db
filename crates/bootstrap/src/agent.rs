@@ -10,7 +10,7 @@ use rustymem_presentation::Cli;
 #[cfg(unix)]
 use rustymem_infrastructure::{
     AGENT_VARIABLE, AgentServer, CALLER_AGENT, CALLER_VARIABLE, default_agent_socket,
-    forward_to_agent,
+    default_database_path, forward_to_agent,
 };
 #[cfg(unix)]
 use rustymem_presentation::{AGENT_NOT_UTF8, AGENT_REFUSED, NO_HOME, fail_startup};
@@ -21,11 +21,14 @@ pub fn serve(cli: &Cli, socket: Option<&Path>) -> ExitCode {
     let Some(socket) = socket.map(Path::to_path_buf).or_else(default_agent_socket) else {
         return fail_startup(cli, &files(NO_HOME));
     };
+    let Some(database) = cli.db.clone().or_else(default_database_path) else {
+        return fail_startup(cli, &files(NO_HOME));
+    };
     let binary = match std::env::current_exe() {
         Ok(binary) => binary,
         Err(error) => return fail_startup(cli, &files(&error.to_string())),
     };
-    match AgentServer::new(socket, binary, AGENT_REFUSED).serve() {
+    match AgentServer::new(socket, binary, database, AGENT_REFUSED).serve() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => fail_startup(cli, &error),
     }

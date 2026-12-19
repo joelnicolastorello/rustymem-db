@@ -18,7 +18,7 @@ pub use secrets::{
     AGENT_NOT_UTF8, AGENT_REFUSED, AGENT_UNIX_ONLY, APPROVAL_ALLOW, APPROVAL_DENY,
     APPROVAL_TERMINAL_HINT, APPROVAL_TITLE, APPROVAL_YES, approval_question, owner_reason,
 };
-pub(crate) use secrets::{binding_changed, not_approved, secret_use_line};
+pub(crate) use secrets::{binding_changed, handed_over, not_approved, secret_use_line};
 
 /// Exit codes, shown after the help.
 pub(crate) const EXIT_CODES: &str = "Exit codes: 0 ok, 1 failure, 2 usage, 3 not found, 4 already exists, 5 invalid value or unusable migration bundle, 6 secret not approved.";

@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use rustymem_application::{
     AppError, Approver, BackupFolder, Clock, CredentialRepository, DatabaseBackup, ListInput,
     MemoryRepository, MemorySink, MemorySource, MigrationArchive, ProgramRunner, SearchIndex,
-    SecretGate, SecretUseLog, SecretVault, SessionRepository, SettingsRepository,
+    SecretGate, SecretReceiver, SecretUseLog, SecretVault, SessionRepository, SettingsRepository,
     SignatureInspector, SshConnector, TopicRepository, TranscriptReader, UnitOfWork,
 };
 
@@ -40,6 +40,7 @@ pub struct Services<'a> {
     pub clock: &'a dyn Clock,
     pub programs: &'a dyn ProgramRunner,
     pub ssh: &'a dyn SshConnector,
+    pub receiver: &'a dyn SecretReceiver,
     pub signatures: &'a dyn SignatureInspector,
     pub approver: &'a dyn Approver,
     pub secret_log: &'a dyn SecretUseLog,

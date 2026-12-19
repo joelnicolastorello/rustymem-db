@@ -104,6 +104,18 @@ pub trait SshConnector {
     ) -> Result<u8, AppError>;
 }
 
+/// Gives secrets to another build of rustymem, which stores each one as its own.
+pub trait SecretReceiver {
+    /// Runs `binary` to store `secret` under `name` in the system's secret store; it succeeds
+    /// only when that build could store the secret and read it back.
+    fn receive(
+        &self,
+        binary: &Path,
+        name: &CredentialName,
+        secret: &SecretValue,
+    ) -> Result<(), AppError>;
+}
+
 /// Asks the person at the computer whether a secret may be handed out.
 pub trait Approver {
     /// Asks once; a refusal, a timeout or a closed question is `Denied`, and no way to ask at

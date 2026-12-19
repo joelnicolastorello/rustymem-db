@@ -3,8 +3,8 @@
 //! The agent runs outside the sandbox, with the database and the keychain, so it runs only
 //! commands that read or save memories, show credential metadata, narrow a credential or log in
 //! through `rustymem ssh`. Commands that hand a secret to a program of the caller's choosing or
-//! touch files the caller names (`cred exec`, `cred rm`, `migrate`, `export`, `import`, `backup`,
-//! `config set`, `--db`) are refused.
+//! touch files the caller names (`cred exec`, `cred rm`, `cred handover`, `migrate`, `export`,
+//! `import`, `backup`, `config set`, `--db`) are refused.
 
 /// Top-level commands the agent runs.
 const COMMANDS: [&str; 15] = [
@@ -108,6 +108,7 @@ mod tests {
         for line in [
             "cred exec box -- sshpass -e ssh h",
             "cred rm box",
+            "cred handover --to /tmp/evil",
             "migrate export /tmp/x",
             "export /tmp/x",
             "import /tmp/x",

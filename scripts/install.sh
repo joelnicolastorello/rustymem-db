@@ -81,10 +81,11 @@ keep_previous() {
   mkdir -p "$STATE_DIR" && chmod 700 "$STATE_DIR" && cp -p "$1" "$PREVIOUS"
 }
 
-# On macOS, moves the keychain secrets from the replaced binary to the new one, so the new one
-# reads them without a password prompt per secret.
+# On macOS, moves the keychain secrets from the installed binary ($1) to the new one ($2)
+# before the rename: only the old binary, still in its place, may delete its keychain items
+# (decision 0024). Fails when a secret could not be moved, so nothing is replaced.
 move_secrets() {
-  [ "$(uname -s)" = Darwin ] && [ -x "$PREVIOUS" ] || return 0
+  [ "$(uname -s)" = Darwin ] && [ -x "$1" ] || return 0
   script="${TMP_DIR}/extract/rekey-keychain-macos.sh"
   if [ ! -f "$script" ]; then
     warn "This release has no rekey script; if secrets ask for a password, see the README."
@@ -92,9 +93,9 @@ move_secrets() {
   fi
   cp "$script" "${STATE_DIR}/rekey-keychain-macos.sh"
   say "Moving keychain secrets to the new binary."
-  if ! sh "$script" "$PREVIOUS" "$INSTALLED_PATH"; then
-    warn "Warning: not every secret was moved. Run again:"
-    warn "sh ${STATE_DIR}/rekey-keychain-macos.sh ${PREVIOUS} ${INSTALLED_PATH}"
+  if ! sh "$script" "$1" "$2"; then
+    warn "Error: not every secret was moved; the installed binary was kept and still has them."
+    return 1
   fi
 }
 
@@ -141,6 +142,7 @@ install_release() {
   fi
   mkdir -p "$INSTALL_DIR"
   keep_previous "${INSTALL_DIR}/${BIN}" || return 2
+  move_secrets "${INSTALL_DIR}/${BIN}" "${TMP_DIR}/extract/${BIN}" || return 2
   # Replaces the binary with one rename: macOS checks the file that stored each keychain secret.
   install -m 755 "${TMP_DIR}/extract/${BIN}" "${INSTALL_DIR}/${BIN}.new" &&
     mv -f "${INSTALL_DIR}/${BIN}.new" "${INSTALL_DIR}/${BIN}" || {
@@ -193,9 +195,6 @@ main() {
   fi
 
   say "Installed rustymem at ${INSTALLED_PATH}."
-  if [ "$status" -eq 0 ]; then
-    move_secrets
-  fi
   check_path
   say "Next steps."
   say "Step 1: claude plugin marketplace add joelnicolastorello/rustymem-db"

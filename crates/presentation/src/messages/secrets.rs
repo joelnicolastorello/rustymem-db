@@ -1,6 +1,6 @@
 //! Texts about handing out secrets: the approval question, refusals and the secret log.
 
-use rustymem_application::Refusal;
+use rustymem_application::{HandedOver, Refusal};
 use rustymem_domain::{
     Binding, CommandLine, Credential, CredentialName, SecretAction, SecretRequest, SecretUse,
 };
@@ -47,6 +47,12 @@ pub fn approval_question(request: &SecretRequest) -> String {
         }
         SecretAction::Unbind => {
             format!("unbind the credential {name}, so any program `cred exec` starts may get it")
+        }
+        SecretAction::Handover => {
+            let shown = request.command.as_ref().map_or("?", CommandLine::as_str);
+            format!(
+                "give every stored secret to the program {shown}, which keeps them as its own; allow it only right after you installed a new rustymem there"
+            )
         }
     };
     format!(
@@ -103,6 +109,10 @@ pub fn owner_reason(request: &SecretRequest) -> String {
         SecretAction::Unbind => {
             format!("let any program use the password of the credential {name}")
         }
+        SecretAction::Handover => {
+            let binary = request.command.as_ref().map_or("?", CommandLine::as_str);
+            format!("give every password to the new rustymem at {binary}")
+        }
     }
 }
 
@@ -118,6 +128,9 @@ pub(crate) fn secret_use_line(entry: &SecretUse) -> String {
         (SecretAction::Exec | SecretAction::Ssh, Some(command)) => {
             format!(" {credential} for: {}", command.as_str())
         }
+        (SecretAction::Handover, Some(command)) => {
+            format!(" {credential} to: {}", command.as_str())
+        }
         _ => format!(" {credential}"),
     };
     format!(
@@ -125,6 +138,24 @@ pub(crate) fn secret_use_line(entry: &SecretUse) -> String {
         entry.at.civil_minute(),
         request.action.as_str(),
         entry.outcome.as_str()
+    )
+}
+
+/// What `cred handover` did.
+pub(crate) fn handed_over(outcome: &HandedOver) -> String {
+    let names = |list: &[CredentialName]| {
+        list.iter()
+            .map(CredentialName::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let moved = format!("secrets handed over: {}\n", outcome.moved.len());
+    if outcome.failed.is_empty() {
+        return moved;
+    }
+    format!(
+        "{moved}not taken by the new build, still with this one: {}; run `cred handover --to BINARY NAME...` again for them\n",
+        names(&outcome.failed)
     )
 }
 

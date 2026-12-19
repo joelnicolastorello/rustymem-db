@@ -1,5 +1,7 @@
 # 0011 Team-signed builds and automatic secret moves on macOS
 
+Superseded by decision 0024: builds are signed ad hoc again and the old build hands its secrets over.
+
 Decision 0009 moves the keychain secrets by hand after every new build, because an ad-hoc signed
 binary is known to the keychain only by its code hash. A binary signed with an Apple Development
 identity carries a team identifier instead. Tested on 2026-12-17 with throwaway secrets: between

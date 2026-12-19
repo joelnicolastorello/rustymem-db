@@ -1,16 +1,17 @@
 #!/bin/sh
 # install-local-macos: builds rustymem from this checkout, signs it and installs it on macOS.
 #
-# The keychain ties each secret to the identity of the binary that stored it. An ad-hoc signed
-# build is identified by its code hash, so every new build would ask for the login password once
-# per secret. A build signed with an Apple Development identity belongs to its team instead, and
-# later builds signed by the same team read the secrets without prompts (decision 0011).
+# The keychain ties each secret to the binary that stored it. The build is signed ad-hoc, so the
+# keychain knows it by its code hash and no other program gets the secrets without a prompt,
+# not even one signed with your developer identity (decision 0024). The old build then hands
+# every secret over to the new one, after one approval (Touch ID or the login password).
 #
 # Usage: sh scripts/install-local-macos.sh
-#   RUSTYMEM_SIGN_IDENTITY  signing identity; by default the first "Apple Development" one.
+#   RUSTYMEM_SIGN_IDENTITY  sign with this identity instead (weaker: every build of that
+#                           identity, including one somebody else makes, reads the secrets).
 #   RUSTYMEM_INSTALL_DIR    where to install; by default ~/.local/bin.
-# The binary it replaces is kept in ~/.local/state/rustymem-db/previous-rustymem, and the
-# secrets are moved to the new build with rekey-keychain-macos.sh when the identity changed.
+# The secrets are moved to the new build with rekey-keychain-macos.sh before it replaces the
+# installed one, which is kept in ~/.local/state/rustymem-db/previous-rustymem.
 
 set -eu
 
@@ -25,21 +26,20 @@ fail() {
     exit 1
 }
 
-# Prints the signing identity to use, or nothing when there is none.
+# Prints the signing identity to use: "-" (ad-hoc) unless one is set.
 find_identity() {
-    if [ -n "${RUSTYMEM_SIGN_IDENTITY:-}" ]; then
-        printf '%s' "$RUSTYMEM_SIGN_IDENTITY"
-        return 0
-    fi
-    security find-identity -v -p codesigning |
-        sed -n 's/^.*"\(Apple Development: [^"]*\)".*$/\1/p' | head -n 1
+    printf '%s' "${RUSTYMEM_SIGN_IDENTITY:--}"
 }
 
 # Builds the release binary and signs it.
 build_and_sign() {
     say "Building rustymem."
     cargo build --release --locked -p rustymem-db --manifest-path "$ROOT/Cargo.toml"
-    say "Signing with $IDENTITY."
+    if [ "$IDENTITY" = - ]; then
+        say "Signing ad hoc."
+    else
+        say "Signing with $IDENTITY."
+    fi
     # Hardened runtime: macOS ignores DYLD_INSERT_LIBRARIES and similar for it (decision 0022).
     codesign --force --sign "$IDENTITY" --identifier rustymem --options runtime "$BUILT"
     codesign --verify "$BUILT" || fail "the signature of the new build does not verify."
@@ -48,10 +48,6 @@ build_and_sign() {
 # Keeps the installed binary, then replaces it in one rename.
 install_binary() {
     mkdir -p "$INSTALL_DIR" "$STATE"
-    for unfinished in "$STATE"/rekey-*.done; do
-        [ -e "$unfinished" ] || continue
-        fail "an earlier secret move did not finish; run: sh $ROOT/scripts/rekey-keychain-macos.sh $PREVIOUS $DEST"
-    done
     if [ -x "$DEST" ]; then
         cp -p "$DEST" "$PREVIOUS"
     fi
@@ -60,12 +56,13 @@ install_binary() {
     say "Installed $("$DEST" --version) at $DEST."
 }
 
-# Moves the secrets to the new build when they belong to another identity.
+# Moves the secrets to the new build before the rename: only the installed binary, still in its
+# place, may delete its keychain items (decision 0024). Nothing is replaced if a move fails.
 move_secrets() {
-    [ -x "$PREVIOUS" ] || return 0
-    if ! sh "$ROOT/scripts/rekey-keychain-macos.sh" "$PREVIOUS" "$DEST"; then
-        say "The secrets were not all moved. Run again:"
-        say "sh $ROOT/scripts/rekey-keychain-macos.sh $PREVIOUS $DEST"
+    [ -x "$DEST" ] || return 0
+    if ! sh "$ROOT/scripts/rekey-keychain-macos.sh" "$DEST" "$BUILT"; then
+        say "The secrets were not all moved; the installed binary was kept. Run again:"
+        say "sh $ROOT/scripts/rekey-keychain-macos.sh $DEST $BUILT"
         exit 1
     fi
 }
@@ -75,8 +72,6 @@ main() {
     [ "$(uname -s)" = Darwin ] || fail "this script is only for macOS; use scripts/install.sh."
     ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
     IDENTITY=$(find_identity)
-    [ -n "$IDENTITY" ] ||
-        fail "no Apple Development identity; add your Apple account in Xcode or set RUSTYMEM_SIGN_IDENTITY."
     BUILT="$ROOT/target/release/rustymem"
     INSTALL_DIR="${RUSTYMEM_INSTALL_DIR:-$HOME/.local/bin}"
     DEST="$INSTALL_DIR/rustymem"
@@ -84,8 +79,8 @@ main() {
     PREVIOUS="$STATE/previous-rustymem"
     umask 077
     build_and_sign
-    install_binary
     move_secrets
+    install_binary
     "$DEST" doctor
 }
 
