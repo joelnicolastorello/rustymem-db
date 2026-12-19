@@ -98,8 +98,11 @@ exec_one() {
         ;;
     *) fail "could not move the secret of $1 (exit code $status)." ;;
     esac
+    # macOS may refuse the old build ("Invalid attempt to change the owner of this item"); any
+    # program may delete an item, so the system tool does it then.
     "$OLD" --db "$OLD_DB" cred rm "$1" >/dev/null 2>&1 ||
-        fail "the old build could not delete its item of $1; the new build holds it as $temp."
+        security delete-generic-password -s rustymem-db -a "$1" >/dev/null 2>&1 ||
+        fail "the old item of $1 could not be deleted; the new build holds it as $temp."
     "$NEW" --db "$NEW_DB" cred exec "$temp" --stdin -- "$NEW" --db "$SPARE_DB" cred add "$1" \
         --secret-stdin >/dev/null 2>&1 ||
         fail "the new build could not store $1; it still holds it as $temp."
@@ -159,12 +162,21 @@ check_binaries() {
 # Moves every secret, then reports the counts.
 main() {
     check_binaries "$@"
+    left=''
     OLD=$1
     NEW=$2
     # From 0.7.0 the old build hands everything over itself, after one approval (decision 0024).
+    # If macOS refuses the old build the deletion, the handover leaves those secrets with it and
+    # the move goes on one by one below (seen on 2026-12-19, 0.7.0 to 0.8.0).
     if "$OLD" cred handover --help >/dev/null 2>&1; then
-        "$OLD" cred handover --to "$NEW" || fail "the old build did not hand the secrets over."
-        exit 0
+        report=$("$OLD" cred handover --to "$NEW") || fail "the old build did not hand the secrets over."
+        say "$report"
+        case $report in
+        *"not taken"*) say "Moving the rest one by one (with approvals on, each one asks)." ;;
+        *) exit 0 ;;
+        esac
+        left=$(printf '%s\n' "$report" | sed -n 's/.*still with this one: \(.*\); run .*/\1/p' | tr -d ',')
+        [ -n "$left" ] || fail "could not read which secrets the handover left behind."
     fi
     umask 077
     state="${XDG_STATE_HOME:-$HOME/.local/state}/rustymem-db"
@@ -183,7 +195,7 @@ main() {
         "$OLD" backup "$OLD_DB" >/dev/null || fail "the old build could not copy its database."
         cp "$OLD_DB" "$NEW_DB"
         SPARE_DB="$WORK/spare.db"
-        names=$("$OLD" --db "$OLD_DB" cred list | sed -n 's/^\* cred \([^ ]*\) .*/\1/p')
+        names=${left:-$("$OLD" --db "$OLD_DB" cred list | sed -n 's/^\* cred \([^ ]*\) .*/\1/p')}
     else
         names=$("$NEW" cred list | sed -n 's/^\* cred \([^ ]*\) .*/\1/p')
     fi
@@ -201,6 +213,7 @@ main() {
     if [ -n "$refused" ]; then
         say "Not moved (bound to their host, or refused):$refused. Free each with the old build"
         say "(cred bind NAME off) and run this again, or store it again with the new one."
+        exit 1
     fi
 }
 

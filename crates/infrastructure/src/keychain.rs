@@ -25,6 +25,35 @@ impl KeyringVault {
     }
 }
 
+impl KeyringVault {
+    // macOS may refuse a build the deletion of its own item ("Invalid attempt to change the
+    // owner of this item"), while any program may delete one with the system tool.
+    #[cfg(target_os = "macos")]
+    fn delete_with_system_tool(&self, name: &CredentialName) -> Result<(), ()> {
+        let deleted = std::process::Command::new("/usr/bin/security")
+            .args([
+                "delete-generic-password",
+                "-s",
+                &self.service,
+                "-a",
+                name.as_str(),
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if deleted { Ok(()) } else { Err(()) }
+    }
+
+    // Other systems have no such tool.
+    #[cfg(not(target_os = "macos"))]
+    #[allow(clippy::unused_self, reason = "same signature as the macOS version")]
+    fn delete_with_system_tool(&self, _: &CredentialName) -> Result<(), ()> {
+        Err(())
+    }
+}
+
 /// Converts a keychain error, without secret data.
 #[allow(
     clippy::needless_pass_by_value,
@@ -61,7 +90,9 @@ impl SecretVault for KeyringVault {
     fn delete(&self, name: &CredentialName) -> Result<(), AppError> {
         match self.entry(name)?.delete_credential() {
             Ok(()) | Err(Error::NoEntry) => Ok(()),
-            Err(error) => Err(failure(error)),
+            Err(error) => self
+                .delete_with_system_tool(name)
+                .map_err(|()| failure(error)),
         }
     }
 }

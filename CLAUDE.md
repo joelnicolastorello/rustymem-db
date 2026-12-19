@@ -56,8 +56,9 @@ is published.
 
 ## Published
 
-Public: https://github.com/joelnicolastorello/rustymem-db. Tag `v0.7.0` (2026-12-19) is the
-latest published release; 0.8.0 is built and tested on the Mac, not committed or published yet.
+Public: https://github.com/joelnicolastorello/rustymem-db. Tag `v0.8.0` (2026-12-19) is the
+latest published release (its CI failed only on the askpass test under Linux, fixed in 0.8.1);
+0.8.1 published the same day (tested in LXC 107: 208 tests).
 Each `v*` tag runs `release.yml` (Linux and Windows) and `release-macos.yml` (both macOS archives
 on one runner, with provenance; it waits for a runner without holding anything up). If no macOS
 runner comes, cancel nothing by hand: run `sh scripts/release-macos.sh` from the tagged commit
@@ -108,3 +109,11 @@ local `verify.sh` runs.
   http with bearer, header, basic and a body against httpbin (secret masked, no redirects),
   and the seal (one Touch ID; legit changes keep it, a hand edit, an edited log row or a
   deleted key break it). The agent service was added the same day.
+  Published as `v0.8.0` and installed on the Mac the same day: the handover moved none of the 81
+  secrets (macOS refused the 0.7.0 build the deletion of its items) and the installer replaced
+  the binary anyway. Moved by hand with the backed-up 0.7.0 binary (`cred exec --stdin` to a
+  temporary name, `security delete-generic-password`, then the new build stores it); all 81 read
+  by 0.8.0, seal intact. Backup in `~/Documents/backups/rustymem-db/2026-12-19-antes-0-8-0/`.
+- 2026-12-19, 0.8.1 (tagged `v0.8.1`; 208 tests passed in LXC 107, Debian 13): the keychain adapter falls back to `security` to delete, the
+  rekey script moves what a handover left and fails otherwise, the askpass test accepts a reset
+  on Linux, and the README gained measured token costs and a regrouped security model.

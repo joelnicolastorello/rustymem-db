@@ -52,6 +52,9 @@ why things are the way they are.
   together; the database then looks never sealed and only `doctor` says so (decision 0025).
 - Without pins, `rustymem ssh` trusts a host key the first time it sees the host
   (`accept-new`). The askpass channel needs OpenSSH 8.4 or later (`SSH_ASKPASS_REQUIRE`).
+- `cred handover` exits 0 when it leaves secrets behind; the install scripts read its report
+  (0.8.1). Why macOS refused the installed 0.7.0 build the deletion of its own items is not
+  known; the items had been created by the build in `target/release`, before it was copied.
 - Each local reinstall costs two approvals on macOS: one for `cred handover`, one for
   `cred seal`.
 - The hardened runtime that keeps `DYLD_INSERT_LIBRARIES` out of rustymem applies to macOS builds

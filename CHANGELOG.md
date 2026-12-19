@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.1 (2026-12-19)
+
+- Fixed: when macOS refuses a build the deletion of its own keychain item ("Invalid attempt to
+  change the owner of this item", seen on the maintainer's Mac going from 0.7.0 to 0.8.0),
+  rustymem deletes it with the system's `security` tool, which any program may use. The
+  handover to 0.8.0 had moved none of 81 secrets for this reason.
+- Fixed: `install-local-macos.sh` installed the new build although `cred handover` had left
+  secrets behind. `rekey-keychain-macos.sh` now reads the handover's report, moves what was left
+  one by one with `cred exec --stdin`, and fails, so nothing is replaced, if any is still left.
+- Fixed: the askpass test failed on Linux, where a connection closed with unread input is
+  reset; the channel itself was right (it gives no answer then).
+- README: a measured section on what rustymem costs in tokens (session start on the benchmark
+  and on a real store of 251 memories, each command, the skill, the reminders, the agent), and
+  the security model regrouped by how a secret is used, where it may go, who approves and how
+  tampering shows.
+
 ## 0.8.0 (2026-12-19)
 
 Decision 0025.

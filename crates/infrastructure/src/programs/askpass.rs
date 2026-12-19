@@ -179,8 +179,11 @@ mod tests {
             stream
                 .write_all(format!("{token}\n{prompt}\n").as_bytes())
                 .unwrap();
+            // Linux resets a connection closed with unread input: that is no answer too.
             let mut answer = String::new();
-            stream.read_to_string(&mut answer).unwrap();
+            if stream.read_to_string(&mut answer).is_err() {
+                answer.clear();
+            }
             answer
         };
         assert_eq!(reply("wrong", "root@box's password: "), "");
