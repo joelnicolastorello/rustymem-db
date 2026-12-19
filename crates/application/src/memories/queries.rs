@@ -1,6 +1,6 @@
 //! Memory reads: full memories and listings.
 
-use rustymem_domain::{Memory, MemoryName, TopicName, UnusedDays};
+use rustymem_domain::{Memory, MemoryName, Status, TopicName, UnusedDays};
 
 use super::find_existing;
 use crate::error::AppError;
@@ -16,6 +16,16 @@ pub struct ListInput {
     /// Only memories nobody read for `days` days.
     pub unused: bool,
     pub days: Option<u32>,
+}
+
+/// Bytes past which a memory is long: it is read whole, so `doctor` suggests splitting it.
+pub const LONG_MEMORY_BYTES: usize = 6000;
+
+/// A memory whose body is longer than [`LONG_MEMORY_BYTES`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LongMemory {
+    pub name: MemoryName,
+    pub bytes: usize,
 }
 
 /// Reads memories.
@@ -57,5 +67,23 @@ impl<'a> MemoryQueries<'a> {
             }
         };
         self.memories.summaries(&filter)
+    }
+
+    /// Active memories longer than [`LONG_MEMORY_BYTES`], longest first; reading them counts as
+    /// no read.
+    pub fn long(&self) -> Result<Vec<LongMemory>, AppError> {
+        let mut long: Vec<LongMemory> = self
+            .memories
+            .all()?
+            .into_iter()
+            .filter(|memory| memory.status == Status::Active)
+            .map(|memory| LongMemory {
+                bytes: memory.body.as_str().len(),
+                name: memory.name,
+            })
+            .filter(|memory| memory.bytes > LONG_MEMORY_BYTES)
+            .collect();
+        long.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
+        Ok(long)
     }
 }

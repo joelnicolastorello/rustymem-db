@@ -25,7 +25,7 @@ pub use credentials::{
 pub use error::{AppError, BundleFailure, Entity, Refusal};
 pub use memories::{
     AddMemory, AddMemoryInput, AppendMemory, ChangeMemoryStatus, EditMemory, EditMemoryInput,
-    IndexQueries, ListInput, MemoryQueries, StatusChange,
+    IndexQueries, LONG_MEMORY_BYTES, ListInput, LongMemory, MemoryQueries, StatusChange,
 };
 pub use migration::{ExportMigration, ImportMigration, MigrationImportInput};
 pub use ports::{

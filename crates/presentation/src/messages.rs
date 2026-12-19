@@ -13,7 +13,7 @@ mod secrets;
 
 pub(crate) use index::{
     INDEX_ELLIPSIS, INDEX_FOOTER, INDEX_PINNED, INDEX_TOPICS, STORED_TEXT_NOTE, index_header,
-    index_here, index_more, index_over_budget,
+    index_here, index_more, index_over_budget, long_memories,
 };
 pub(crate) use sealing::{SEALED, log_chain, pinned, seal_line};
 pub use secrets::{

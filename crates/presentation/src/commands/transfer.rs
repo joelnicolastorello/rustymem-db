@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use rustymem_application::{
     AppError, BackupDatabase, ExportMemories, ImportInput, ImportMemories, IndexQueries,
-    ProbeKeychain, SettingsQuery, TopicQueries,
+    LONG_MEMORY_BYTES, MemoryQueries, ProbeKeychain, SettingsQuery, TopicQueries,
 };
 use rustymem_domain::{BackupDir, DailyBackupName, Settings, backups_are_stale};
 
@@ -91,6 +91,8 @@ pub(super) fn doctor(
     if index.budget.is_nearly_full(used) {
         text.push_str(&messages::index_near_budget());
     }
+    let long = MemoryQueries::new(services.memories, services.clock).long()?;
+    text.push_str(&messages::long_memories(&long, LONG_MEMORY_BYTES));
     text.push_str(&backup_warning);
     Ok(text)
 }

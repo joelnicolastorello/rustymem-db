@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.2 (2026-12-19)
+
+- The plugin's skill is split in two: `save` (looking up and saving, about 540 tokens when it
+  loads, down from about 1,540) and `secrets` (using a credential without reading it, loaded only
+  when a task needs one). The session index names both.
+- `doctor` warns about memories longer than 6,000 bytes, which are read whole, naming the five
+  longest; the `save` skill says to keep each memory under about 4,000 bytes and how to split one.
+
 ## 0.8.1 (2026-12-19)
 
 - Fixed: when macOS refuses a build the deletion of its own keychain item ("Invalid attempt to

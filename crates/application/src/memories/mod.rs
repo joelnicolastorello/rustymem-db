@@ -11,7 +11,7 @@ pub use add::{AddMemory, AddMemoryInput};
 pub use append::AppendMemory;
 pub use edit::{EditMemory, EditMemoryInput};
 pub use index::IndexQueries;
-pub use queries::{ListInput, MemoryQueries};
+pub use queries::{LONG_MEMORY_BYTES, ListInput, LongMemory, MemoryQueries};
 pub use status::{ChangeMemoryStatus, StatusChange};
 
 use rustymem_domain::{Memory, MemoryName};
@@ -82,7 +82,7 @@ mod tests {
             Ok(())
         }
         fn all(&self) -> Result<Vec<Memory>, AppError> {
-            Ok(Vec::new())
+            Ok(self.memory.borrow().clone().into_iter().collect())
         }
     }
 
@@ -168,6 +168,23 @@ mod tests {
         store.memory.borrow_mut().take();
         assert!(queries.show(&["note".to_owned()]).is_err());
         assert_eq!(store.reads.borrow().len(), 1);
+    }
+
+    #[test]
+    fn long_lists_only_active_memories_past_the_limit() {
+        let store = store();
+        let queries = MemoryQueries::new(&store, &store);
+        assert_eq!(queries.long().unwrap(), Vec::new());
+        let mut memory = store.memory.borrow().clone().unwrap();
+        memory.body = Body::new(&"x".repeat(LONG_MEMORY_BYTES + 1)).unwrap();
+        *store.memory.borrow_mut() = Some(memory.clone());
+        let long = queries.long().unwrap();
+        assert_eq!(long.len(), 1);
+        assert_eq!(long[0].bytes, LONG_MEMORY_BYTES + 1);
+        memory.status = Status::Archived;
+        *store.memory.borrow_mut() = Some(memory);
+        assert_eq!(queries.long().unwrap(), Vec::new());
+        assert!(store.reads.borrow().is_empty());
     }
 
     #[test]

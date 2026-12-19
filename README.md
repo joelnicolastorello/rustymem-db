@@ -84,14 +84,15 @@ How to read it:
 
 | What happens | Bytes | ~Tokens | How often |
 | --- | ---: | ---: | --- |
-| The `save` skill's one-line description, in the skill list | 323 | ~80 | Every session |
+| The one-line descriptions of the two skills, `save` and `secrets`, in the skill list | 548 | ~140 | Every session |
 | The index again after a compaction | 4,491 here | ~1,120 here | Each compaction |
 | `rustymem find` with 3 hits / 10 hits | 794 / 2,571 | ~200 / ~640 | When a topic comes up |
 | `rustymem show` of one memory: median / average / longest here | 1,885 / 2,948 / 38,500 | ~470 / ~740 / ~9,600 | Each memory opened |
 | `rustymem cred show` (host, user, kind; never the secret) | 260 | ~65 | Each credential looked up |
 | `rustymem ssh`, `http`, `cred exec` | the program's own output only | | Each use |
 | The autosave reminder | 377 | ~95 | At most 3 per session (`autosave-limit`) |
-| The `save` skill's instructions, when Claude loads them | 6,146 | ~1,540 | Each time the skill is used |
+| The `save` skill's instructions, when Claude loads them | 2,172 | ~540 | Each time Claude saves following it |
+| The `secrets` skill's instructions, when Claude loads them | 3,695 | ~920 | When a task needs a credential |
 | Saving a memory (`add`, `append`) | the text Claude writes | | Each save |
 
 Costs no tokens at all:
@@ -107,11 +108,14 @@ Costs no tokens at all:
 
 Things that cost more than you might expect:
 
-- **Long memories.** A memory is read whole. The longest one in the maintainer's store costs
-  about 9,600 tokens each time it is opened; split long ones by subject.
-- **The skill's instructions** (~1,540 tokens) are loaded each time Claude saves following the
-  skill, which the autosave reminder asks for. Set `autosave off` or a lower `autosave-limit` if
-  that matters more to you than not forgetting.
+- **Long memories.** A memory is read whole. Before 0.8.2 the longest one in the maintainer's
+  store cost about 9,600 tokens each time it was opened, and 29 were over 6,000 bytes; they were
+  split by subject, and `doctor` now names every memory over 6,000 bytes.
+- **The skills' instructions.** Until 0.8.1 one skill held both saving and using credentials
+  (~1,540 tokens each time it loaded). From 0.8.2 saving loads ~540 tokens and the credential
+  guide (~920) loads only when a credential is needed. The autosave reminder asks Claude to save,
+  so set `autosave off` or a lower `autosave-limit` if that matters more to you than not
+  forgetting.
 - **The MCP mode** (`rustymem mcp`, for clients other than Claude Code) adds its tool list, 891
   bytes (~223 tokens) per session, whatever the size of the store; a client that also reads the
   index resource pays the index on top.
@@ -166,7 +170,8 @@ JSON only with `--json`.
 | `SessionStart` hook | Prints the index: a line that marks stored text as data, pinned memories, the names kept for the folder it started in, topics, a one-line cheat sheet. Runs again after compaction. Takes the daily backup when a backup folder is set. If the database cannot be read, it prints one line saying memory is unavailable, so Claude can tell you. |
 | `Stop` hook | Reads the session transcript incrementally and counts work (edit tools and shell commands that are not read-only); it never blocks or prints. |
 | `UserPromptSubmit` hook | After 15 work calls since the last memory save, adds a short note as context asking Claude to save what matters (at most 3 per session). `SessionStart` does the same after a compaction. Saves are `add`, `append`, `edit`, `cred add` and `import`; reads such as `cred show --reveal` do not count. |
-| `save` skill | `/rustymem-db:save`: what deserves saving, how to do it with few tokens, and how to use credentials without reading them. |
+| `save` skill | `/rustymem-db:save`: what deserves saving and how to do it with few tokens. |
+| `secrets` skill | `/rustymem-db:secrets`: how to use a credential without reading it (`rustymem ssh`, `rustymem http`, `cred exec`). |
 | `bin/rustymem` | Puts the command on the Bash tool's PATH. |
 
 ## Security model
@@ -406,7 +411,7 @@ notes.
 | `import <dir> [--map file] [--dry-run] [--replace]`, `export <dir>` | Markdown in and out; exports never contain secrets and go into a new or empty folder. |
 | `backup <file>` | A consistent copy of the database in a new file. |
 | `migrate export <file>`, `migrate import <file> [--replace]` | The whole installation (database and keychain secrets) in one file sealed with a passphrase; see Moving to a new machine. |
-| `doctor` | Database, schema, a real keychain round trip (store, read, delete), on macOS the signature of the binary (team or ad-hoc), the seal and the log chain, index size and backups; warns when the index uses 90 % of its budget or the newest daily backup is over two days old. |
+| `doctor` | Database, schema, a real keychain round trip (store, read, delete), on macOS the signature of the binary (team or ad-hoc), the seal and the log chain, index size and backups; warns when the index uses 90 % of its budget, when memories are over 6,000 bytes (read whole, so worth splitting) or when the newest daily backup is over two days old. |
 
 Global options: `--db <path>` (or `RUSTYMEM_DB`) and `--json`. Kinds: `user`, `feedback`,
 `project`, `reference`. Exit codes: 0 ok, 1 failure, 2 usage, 3 not found, 4 already exists,

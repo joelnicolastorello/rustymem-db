@@ -58,7 +58,8 @@ is published.
 
 Public: https://github.com/joelnicolastorello/rustymem-db. Tag `v0.8.0` (2026-12-19) is the
 latest published release (its CI failed only on the askpass test under Linux, fixed in 0.8.1);
-0.8.1 published the same day (tested in LXC 107: 208 tests).
+0.8.1 published the same day (tested in LXC 107: 208 tests), then 0.8.2 (skill split, long-memory
+warning).
 Each `v*` tag runs `release.yml` (Linux and Windows) and `release-macos.yml` (both macOS archives
 on one runner, with provenance; it waits for a runner without holding anything up). If no macOS
 runner comes, cancel nothing by hand: run `sh scripts/release-macos.sh` from the tagged commit
@@ -99,7 +100,7 @@ local `verify.sh` runs.
   secrets moved from 0.6.0 with no prompt; backup of the database and the 0.6.0 binary in
   `~/Documents/backups/rustymem-db/2026-12-19-antes-traspaso/`. The agent tried in Claude Code's
   Linux sandbox in LXC 107 (needs `allowAllUnixSockets` and `enableWeakerNestedSandbox`).
-- 2026-12-19, 0.8.0 (not published yet; decision 0025, schema 7): `rustymem ssh` through
+- 2026-12-19, 0.8.0 (decision 0025, schema 7): `rustymem ssh` through
   rustymem's own askpass channel instead of sshpass, pinned host keys (`cred pin`), the seal
   (HMAC key in the keychain service `rustymem-db-integrity`, chained log, `cred seal`,
   `cred log --verify`), strict mode (`exec off`), `rustymem http` through curl configured on
@@ -117,3 +118,7 @@ local `verify.sh` runs.
 - 2026-12-19, 0.8.1 (tagged `v0.8.1`; 208 tests passed in LXC 107, Debian 13): the keychain adapter falls back to `security` to delete, the
   rekey script moves what a handover left and fails otherwise, the askpass test accepts a reset
   on Linux, and the README gained measured token costs and a regrouped security model.
+- 2026-12-19, 0.8.2 (tagged `v0.8.2`): the plugin skill split into `save` (~540 tokens) and
+  `secrets` (~920, only when a credential is needed), and `doctor` warns about memories over
+  6,000 bytes. The owner's 29 long memories were split by subject the same day (backup in
+  `~/Documents/backups/rustymem-db/2026-12-19-antes-partir-memorias/`).
