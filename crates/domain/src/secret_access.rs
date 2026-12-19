@@ -56,19 +56,37 @@ pub enum SecretAction {
     /// `cred handover --to BINARY` gave every secret to a new build, which stores them as its
     /// own (decision 0024).
     Handover,
+    /// `rustymem http` sent one request to the credential's own host with it.
+    Http,
+    /// `cred pin` replaced or cleared the pinned host keys of a credential.
+    Repin,
+    /// `config set exec on` let `cred exec` hand secrets to programs again.
+    EnableExec,
+    /// `config set approval-window` let one approval cover more minutes.
+    WidenWindow,
+    /// `doctor --reseal` accepted the current settings and credentials as the owner's.
+    Reseal,
 }
 
 impl SecretAction {
     /// Whether the owner must approve the action even with `reveal-confirm` off: printing a
-    /// secret, sealing every secret into a bundle, turning approvals off, unbinding a
-    /// credential and handing secrets to another binary always ask.
+    /// secret, sealing every secret into a bundle and every change that weakens a rule always
+    /// ask; only using a secret (`cred exec`, `rustymem ssh`, `rustymem http`) follows
+    /// `reveal-confirm`.
     #[must_use]
     pub const fn always_asks(self) -> bool {
-        !matches!(self, Self::Exec | Self::Ssh)
+        !self.uses_secret()
+    }
+
+    /// Whether the action uses one credential's secret, so one approval may cover it for
+    /// `approval-window` minutes.
+    #[must_use]
+    pub const fn uses_secret(self) -> bool {
+        matches!(self, Self::Exec | Self::Ssh | Self::Http)
     }
 
     /// Every action, for parsing.
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 12] = [
         Self::Reveal,
         Self::Exec,
         Self::MigrateExport,
@@ -76,6 +94,11 @@ impl SecretAction {
         Self::Ssh,
         Self::Unbind,
         Self::Handover,
+        Self::Http,
+        Self::Repin,
+        Self::EnableExec,
+        Self::WidenWindow,
+        Self::Reseal,
     ];
 
     /// Parses a stored action name.
@@ -97,6 +120,11 @@ impl SecretAction {
             Self::Ssh => "ssh",
             Self::Unbind => "unbind",
             Self::Handover => "handover",
+            Self::Http => "http",
+            Self::Repin => "repin",
+            Self::EnableExec => "enable-exec",
+            Self::WidenWindow => "widen-window",
+            Self::Reseal => "reseal",
         }
     }
 }
@@ -112,11 +140,19 @@ pub enum SecretOutcome {
     Denied,
     /// Approvals are on and there was no way to ask, so it was refused.
     NoPrompt,
+    /// An approval given within `approval-window` minutes covered it.
+    Remembered,
 }
 
 impl SecretOutcome {
     /// Every outcome, for parsing.
-    const ALL: [Self; 4] = [Self::Given, Self::Approved, Self::Denied, Self::NoPrompt];
+    const ALL: [Self; 5] = [
+        Self::Given,
+        Self::Approved,
+        Self::Denied,
+        Self::NoPrompt,
+        Self::Remembered,
+    ];
 
     /// Parses a stored outcome name.
     pub fn parse(value: &str) -> Result<Self, DomainError> {
@@ -134,13 +170,14 @@ impl SecretOutcome {
             Self::Approved => "approved",
             Self::Denied => "denied",
             Self::NoPrompt => "no-prompt",
+            Self::Remembered => "remembered",
         }
     }
 
     /// Whether the secret was handed out.
     #[must_use]
     pub const fn released(self) -> bool {
-        matches!(self, Self::Given | Self::Approved)
+        matches!(self, Self::Given | Self::Approved | Self::Remembered)
     }
 }
 

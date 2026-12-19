@@ -150,6 +150,12 @@ install_release() {
     return 2
   }
   INSTALLED_PATH="${INSTALL_DIR}/${BIN}"
+  # A running agent keeps the old code until it restarts (scripts/agent-service.sh).
+  if [ -f "$HOME/Library/LaunchAgents/io.github.rustymem.agent.plist" ]; then
+    launchctl kickstart -k "gui/$(id -u)/io.github.rustymem.agent" 2>/dev/null || true
+  elif command -v systemctl >/dev/null 2>&1 && systemctl --user is-enabled rustymem-agent.service >/dev/null 2>&1; then
+    systemctl --user restart rustymem-agent.service 2>/dev/null || true
+  fi
 }
 
 # Builds and installs from source with cargo when no release could be downloaded.
@@ -199,6 +205,7 @@ main() {
   say "Next steps."
   say "Step 1: claude plugin marketplace add joelnicolastorello/rustymem-db"
   say "Step 2: claude plugin install rustymem-db@rustymem-db"
+  say "Step 3: rustymem cred seal (asks you once; seals your security settings, and again after each update)"
 }
 
 main "$@"

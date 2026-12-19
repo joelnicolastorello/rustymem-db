@@ -97,7 +97,7 @@ same binary and database:
 | Finding one fact | Full-text search, one line per hit | Read the file | Read the topic file | Search tool (often semantic, needs embeddings) |
 | Scope | One store for every project and agent on the machine | One repository | One project | One server |
 | Shared and reviewed by a team | No | Yes: history, review, permissions | No | Depends on the server |
-| Secrets | Keychain; used without being shown, and an SSH password can be bound to its own host | Must never be there | Must never be there | Usually not handled |
+| Secrets | Keychain; used without being shown, bound to their own host, ssh and HTTPS with pinned destinations, approvals every time or for a while, and a seal that notices database edits | Must never be there | Must never be there | Usually not handled |
 | Needs | One binary | Git | Nothing | Often a runtime, a database or an embedding API |
 
 Use both: rules the team shares belong in the repository, where Git gives them history and review.
@@ -155,11 +155,22 @@ you can see one.**
 - **Logging in without choosing the program** (0.6.0). `rustymem ssh NAME -- COMMAND` runs one
   command on the credential's stored host. rustymem builds the whole ssh command line (stored
   host, port and user, no configuration file, so no `ProxyCommand`, `LocalCommand` or
-  `Match exec`; no keys, agents or forwardings); only the remote command is yours. The password
-  goes to ssh's prompt through sshpass from a system folder, never through `PATH`, a variable or
-  the command line; the child gets a minimal environment (no `DYLD_*`, `LD_*` or `SSH_ASKPASS`),
-  and the output hides the password. Standard input is not passed on, and sshpass must be
-  installed (Linux and macOS; not Windows).
+  `Match exec`; no keys, agents or forwardings); only the remote command is yours. From 0.8.0
+  ssh asks rustymem itself for the password (`SSH_ASKPASS`) over a private socket that answers
+  one login prompt once, so the password is in no variable, argument or file and sshpass is not
+  needed. The child gets a minimal environment, and the output hides the password (Linux and
+  macOS; not Windows).
+- **Pinned host keys** (0.8.0). `cred pin NAME` reads the host's keys and prints their
+  fingerprints for you to compare; from then on `rustymem ssh` accepts no other key, so a
+  machine that takes the host's address cannot collect the password. Changing pins asks you.
+- **HTTPS without choosing the program** (0.8.0). `rustymem http NAME PATH` sends one request to
+  `https://` plus the stored host and port, with the secret as a bearer token, basic
+  authentication or a named header (`--auth`). It goes through the system curl configured on its
+  standard input: no curlrc, no proxy variables, no redirects, HTTPS only. The reply hides the
+  secret.
+- **Strict mode** (0.8.0). `config set exec off` turns `cred exec` off, so secrets reach only
+  `rustymem ssh` and `rustymem http`, where rustymem picks the program and the destination.
+  Turning it back on asks you.
 - **Credentials bound to their host** (0.6.0). `cred add NAME ... --bound` or
   `cred bind NAME on` keeps a secret to its stored destination: `cred exec` refuses it, only
   `rustymem ssh` uses it, and its host, port, user and kind can no longer change. So a tricked
@@ -173,20 +184,32 @@ you can see one.**
   computer cannot pass it. Without a window session (over SSH) the request is refused. On Linux
   and Windows the question is a system dialog, else the terminal: weaker, because a program can
   click a dialog or type at a terminal it owns.
-- **Approvals for `cred exec`** (`reveal-confirm`, on by default from 0.5.0; an installation made
-  before keeps the `off` it had) ask before each use, naming the whole command. Turn them on with
-  `rustymem config set reveal-confirm on`; turning them off asks you.
+- **Approvals for `cred exec`, `ssh` and `http`** (`reveal-confirm`, on by default from 0.5.0;
+  an installation made before keeps the `off` it had) ask before each use, naming the whole
+  command. Turn them on with `rustymem config set reveal-confirm on`; turning them off asks you.
+- **Every time, or for a while: your choice** (0.8.0). `approval-window` is 0 by default, so
+  every use asks (one Touch ID each time). With `config set approval-window 30`, one approval
+  covers the same credential and action for 30 minutes (at most 480). Printing a secret,
+  bundles, handovers and every change that weakens a rule still ask each time. Lengthening the
+  window asks you; shortening it does not.
+- **The seal** (0.8.0). Run `rustymem cred seal` once (it asks you). A key that only rustymem
+  can read from the keychain then seals the approval settings, each credential's destination,
+  binding and pins, and the log, and chains every log entry to the one before it. If a program
+  edits the database file, `doctor` says the seal is broken. Until you run `cred seal` again,
+  every use of a secret asks and `cred exec` is off. `cred log --verify` checks the chain. A
+  program running as you can still delete the key and the sealed rows together; the database
+  then looks never sealed and `doctor` says "not sealed". Reinstalling hands the seal over:
+  run `cred seal` with the new build (`install-local-macos.sh` does).
 - **Check what happened**: `rustymem cred log` lists every request for a secret (time,
   credential, command, given, approved, denied or refused for lack of a way to ask). Requests
   refused before anyone was asked (a pipe, a refused program) are not listed.
 - **What this does not stop.** These measures stop an assistant that is tricked or careless and a
   person at your computer; they are not a sandbox. A program running as you can still tell an
   allowed program to leak a secret in a changed form (psql's `\!`, an ssh `ProxyCommand`, a server
-  that echoes headers; the mask catches the secret only as it is), edit the database (turn
-  approvals off, delete log rows), read the Linux Secret Service while it is unlocked, or delete
-  keychain items (macOS asks before reading an item, not before deleting it). The binding of a credential is kept in the database too, so editing the database
-  file lifts it. sshpass from `/usr/local/bin` or `/opt/homebrew/bin` sits in a folder your user
-  can write, so a program running as you could replace it. On macOS rustymem is signed with the
+  that echoes headers; the mask catches the secret only as it is), edit the database (without the
+  seal, nothing notices; with it, the change shows and approvals tighten), read the Linux Secret
+  Service while it is unlocked, or delete keychain items (macOS asks before reading an item, not
+  before deleting it). On macOS rustymem is signed with the
   hardened runtime from 0.6.0, so `DYLD_INSERT_LIBRARIES` cannot load code into it. Against an
   assistant that sets out to do these things, run it in a sandbox without keychain access. Store only what you would let an assistant use: development and lab credentials, test
   API keys, low-risk accounts; never banking, payment or recovery credentials.
@@ -213,8 +236,9 @@ Through the agent the assistant gets memory commands, credential metadata, `cred
 `import`, `backup`, `config set` and `--db` are refused. Approvals still ask you (Touch ID on
 macOS).
 
-1. Start the agent and keep it running: `rustymem agent` (a login item, a `launchd` agent or a
-   `systemd --user` service).
+1. Start the agent and keep it running: `sh scripts/agent-service.sh install` sets up a
+   `launchd` agent on macOS or a `systemd --user` service on Linux (`remove`, `restart` and
+   `status` too), or run `rustymem agent` yourself.
 2. Bind the credentials the assistant may use: `rustymem cred bind NAME on`.
 3. Claude Code, in `~/.claude/settings.json` (macOS paths; on Linux the folder is
    `~/.local/share/rustymem-db`):
@@ -326,13 +350,16 @@ remove them with `rustymem cred rm <name>` or the system keychain app.
 | `cred log [-n N]` | The newest requests for secrets (1..50, default 20); never a secret. |
 | `cred exec <name> [--env VAR \| --stdin] -- <program> [args]` | Runs a program with the secret in `VAR` (default `RUSTYMEM_SECRET`) or, with `--stdin`, on its standard input; no shell, nothing on the command line, and the secret hidden as `********` in its output. Refuses shells, interpreters, wrappers and environment printers. Exits with the program's code. Other processes of your user can read a running program's environment. |
 | `cred bind <name> on\|off` | `on` keeps the secret to the stored host: only `rustymem ssh` uses it and its host, port, user and kind stay as they are; `off` always asks you. `cred add --bound` binds while saving. |
-| `ssh <name> -- <command> [args]` | Runs one command on the credential's own host over ssh with its password, through a command line rustymem builds; you choose only the remote command. Needs sshpass. Exits with the command's code. |
+| `ssh <name> -- <command> [args]` | Runs one command on the credential's own host over ssh with its password, through a command line rustymem builds; you choose only the remote command. Exits with the command's code. |
+| `cred pin <name> [--keys-stdin \| --clear]` | Pins the host's ssh keys (read with ssh-keyscan, or given), prints their fingerprints; `rustymem ssh` then accepts no other. Changing pins asks you. |
+| `http <name> <path> [--method M] [--header 'N: v']... [--auth bearer\|basic\|header=NAME] [--data-stdin]` | One HTTPS request to the credential's own host with its secret; exits with curl's code (22 for an HTTP error). |
+| `cred seal`, `cred log --verify` | Seal the security settings as yours (asks you); check the log chain. |
 | `mcp` | Serves memories (never credentials) to MCP clients over standard input and output; see Other clients. |
-| `config [get \| set <key> <value>]` | `autosave on\|off`, `autosave-threshold 5..1000`, `autosave-limit 0..20`, `index-budget 500..9000`, `backup-dir off\|<absolute folder>`, `backup-keep 1..365`, `reveal-confirm on\|off` (default `on`; see Security model), `mcp on\|off` (default `on`). |
+| `config [get \| set <key> <value>]` | `autosave on\|off`, `autosave-threshold 5..1000`, `autosave-limit 0..20`, `index-budget 500..9000`, `backup-dir off\|<absolute folder>`, `backup-keep 1..365`, `reveal-confirm on\|off` (default `on`; see Security model), `mcp on\|off` (default `on`), `exec on\|off` (default `on`; `off` is the strict mode), `approval-window 0..480` (minutes; default `0`, ask every time). |
 | `import <dir> [--map file] [--dry-run] [--replace]`, `export <dir>` | Markdown in and out; exports never contain secrets and go into a new or empty folder. |
 | `backup <file>` | A consistent copy of the database in a new file. |
 | `migrate export <file>`, `migrate import <file> [--replace]` | The whole installation (database and keychain secrets) in one file sealed with a passphrase; see Moving to a new machine. |
-| `doctor` | Database, schema, a real keychain round trip (store, read, delete), on macOS the signature of the binary (team or ad-hoc), index size and backups; warns when the index uses 90 % of its budget or the newest daily backup is over two days old. |
+| `doctor` | Database, schema, a real keychain round trip (store, read, delete), on macOS the signature of the binary (team or ad-hoc), the seal and the log chain, index size and backups; warns when the index uses 90 % of its budget or the newest daily backup is over two days old. |
 
 Global options: `--db <path>` (or `RUSTYMEM_DB`) and `--json`. Kinds: `user`, `feedback`,
 `project`, `reference`. Exit codes: 0 ok, 1 failure, 2 usage, 3 not found, 4 already exists,

@@ -1,8 +1,15 @@
 //! Starts programs as child processes.
 
+#[cfg(unix)]
+mod askpass;
 mod handover;
+mod http;
+mod keyscan;
 mod mask;
+#[cfg(unix)]
 mod ssh;
+#[cfg(not(unix))]
+mod ssh_elsewhere;
 
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
@@ -12,7 +19,16 @@ use std::thread::JoinHandle;
 use rustymem_application::{AppError, ProgramRunner, SecretDelivery};
 use rustymem_domain::SecretValue;
 
+#[cfg(unix)]
+pub use askpass::answer_askpass;
 use mask::Masker;
+
+/// The only search path the child gets.
+pub(crate) const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+/// Variables passed on from our environment; nothing else is (no `DYLD_*`, `LD_*`, `DISPLAY` or
+/// the caller's `SSH_ASKPASS`).
+pub(crate) const KEPT: [&str; 4] = ["HOME", "USER", "LOGNAME", "LANG"];
 
 /// Runs a program directly, without a shell, with the secret in one variable. Its output passes
 /// through rustymem, which hides the secret wherever the program prints it, so whoever reads the
@@ -32,17 +48,18 @@ impl ProgramRunner for ChildPrograms {
         if let SecretDelivery::Variable(variable) = delivery {
             command.env(variable.as_str(), secret.expose());
         }
-        let on_stdin = *delivery == SecretDelivery::StandardInput;
-        run_masked(command, program, on_stdin, secret)
+        let line = zeroize::Zeroizing::new(format!("{}\n", secret.expose()));
+        let input = (*delivery == SecretDelivery::StandardInput).then_some(line.as_str());
+        run_masked(command, program, input, secret)
     }
 }
 
-/// Starts the command with its output piped through the masker and, when asked, the secret and a
-/// newline on its standard input; returns its exit code.
+/// Starts the command with its output piped through the masker and, when given, `input` on its
+/// standard input; returns its exit code.
 fn run_masked(
     mut command: Command,
     program: &OsStr,
-    on_stdin: bool,
+    input: Option<&str>,
     secret: &SecretValue,
 ) -> Result<u8, AppError> {
     let failed = |error: std::io::Error| AppError::Program {
@@ -50,14 +67,13 @@ fn run_masked(
         detail: error.to_string(),
     };
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    if on_stdin {
+    if input.is_some() {
         command.stdin(Stdio::piped());
     }
     let mut child = command.spawn().map_err(failed)?;
-    if let Some(mut input) = child.stdin.take() {
-        // One short line fits the pipe, so this never waits; the pipe closes when dropped.
-        let line = zeroize::Zeroizing::new(format!("{}\n", secret.expose()));
-        input.write_all(line.as_bytes()).ok();
+    if let (Some(mut pipe), Some(text)) = (child.stdin.take(), input) {
+        // A few short lines fit the pipe, so this never waits; the pipe closes when dropped.
+        pipe.write_all(text.as_bytes()).ok();
     }
     let hidden = secret.expose().as_bytes();
     let out = child

@@ -4,9 +4,9 @@ use std::fmt;
 use std::path::PathBuf;
 
 use rustymem_domain::{
-    Activity, Credential, CredentialName, Description, EnvVarName, Host, IndexBudget, Memory,
-    MemoryKind, MemoryName, Pin, Port, ResultLimit, SearchText, SecretValue, SessionProgress,
-    Status, Timestamp, TopicName, Username,
+    Activity, Credential, CredentialName, Description, EnvVarName, HeaderLine, Host, HostKeys,
+    HttpAuth, HttpMethod, IndexBudget, Memory, MemoryKind, MemoryName, Pin, Port, ResultLimit,
+    SearchText, SecretValue, SessionProgress, Status, Timestamp, TopicName, Username,
 };
 
 /// One line of a memory listing.
@@ -206,6 +206,33 @@ pub enum SecretDelivery {
     StandardInput,
 }
 
+/// Whether the security state is the one rustymem sealed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Integrity {
+    /// It matches the seal.
+    Intact,
+    /// Never sealed (no key, no seal and no sealed log entry): approvals work as configured, and
+    /// `doctor` says so; `cred seal` seals it.
+    Unsealed,
+    /// It was changed outside rustymem, or the key that sealed it is gone: secrets stay locked
+    /// until the owner reseals.
+    Tampered,
+    /// There is no secret store to keep the key in (headless Linux, a test keychain).
+    Unavailable,
+}
+
+/// Whether the log entries still follow each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogChain {
+    /// Every sealed entry follows the one before it.
+    Intact { sealed: usize },
+    /// The entry with this position from the newest (1 is the newest) was changed, or one before
+    /// it was removed.
+    Broken { from_newest: usize },
+    /// Nothing to check: no key, or no sealed entry yet.
+    Unsealed,
+}
+
 /// What `cred handover` did: the credentials whose secret the new build now holds, and those
 /// it could not take, which stay with this build.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -220,6 +247,28 @@ pub struct SshTarget {
     pub host: Host,
     pub port: Option<Port>,
     pub username: Option<Username>,
+    /// The only host keys ssh may accept; none pinned means the user's own known hosts.
+    pub host_keys: Option<HostKeys>,
+}
+
+/// One `rustymem http` request: the URL is always `https://` and the credential's host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpRequest {
+    pub url: String,
+    pub method: HttpMethod,
+    pub headers: Vec<HeaderLine>,
+    pub auth: HttpAuth,
+    /// For basic authentication.
+    pub username: Option<Username>,
+    pub body: Option<Vec<u8>>,
+}
+
+/// What `cred pin` did, with the fingerprints the owner can compare with the host's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pinned {
+    pub name: CredentialName,
+    /// Empty when the pins were cleared.
+    pub fingerprints: Vec<String>,
 }
 
 /// Where `cred show --reveal` would print the secret.

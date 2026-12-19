@@ -1,6 +1,7 @@
 //! Dispatch of commands to use cases; this layer only translates.
 
 mod catalog;
+mod guarded;
 mod memories;
 mod migrate;
 mod transfer;
@@ -9,10 +10,11 @@ use std::io::{IsTerminal, Read, Write};
 use std::process::ExitCode;
 
 use rustymem_application::{
-    AppError, Approver, BackupFolder, Clock, CredentialRepository, DatabaseBackup, ListInput,
-    MemoryRepository, MemorySink, MemorySource, MigrationArchive, ProgramRunner, SearchIndex,
-    SecretGate, SecretReceiver, SecretUseLog, SecretVault, SessionRepository, SettingsRepository,
-    SignatureInspector, SshConnector, TopicRepository, TranscriptReader, UnitOfWork,
+    AppError, ApprovalGrants, Approver, BackupFolder, Clock, CredentialRepository, DatabaseBackup,
+    HostKeyScanner, HttpClient, IntegrityGuard, ListInput, MemoryRepository, MemorySink,
+    MemorySource, MigrationArchive, ProgramRunner, SearchIndex, SecretGate, SecretReceiver,
+    SecretUseLog, SecretVault, SessionRepository, SettingsRepository, SignatureInspector,
+    SshConnector, TopicRepository, TranscriptReader, UnitOfWork,
 };
 
 use crate::cli::{Cli, Command, CredAction, HookEvent};
@@ -44,12 +46,17 @@ pub struct Services<'a> {
     pub signatures: &'a dyn SignatureInspector,
     pub approver: &'a dyn Approver,
     pub secret_log: &'a dyn SecretUseLog,
+    pub integrity: &'a dyn IntegrityGuard,
+    pub grants: &'a dyn ApprovalGrants,
+    pub http: &'a dyn HttpClient,
+    pub scanner: &'a dyn HostKeyScanner,
 }
 
 impl<'a> Services<'a> {
     /// The gate every secret passes through.
     pub(crate) fn gate(&self) -> SecretGate<'a> {
         SecretGate::new(self.settings, self.approver, self.secret_log, self.clock)
+            .guarded(self.integrity, self.grants)
     }
 }
 
@@ -79,6 +86,17 @@ pub fn run(cli: &Cli, services: &Services<'_>, environment: &Environment) -> Exi
             clock: services.clock,
         });
     }
+    if let Some(code) = run_program(cli, services, environment) {
+        return code;
+    }
+    match execute(cli, services, environment) {
+        Ok(text) => print(&text),
+        Err(error) => fail(&error, environment),
+    }
+}
+
+// Commands that run another program and exit with its code: `cred exec`, `ssh` and `http`.
+fn run_program(cli: &Cli, services: &Services<'_>, environment: &Environment) -> Option<ExitCode> {
     if let Command::Cred {
         action:
             CredAction::Exec {
@@ -89,21 +107,44 @@ pub fn run(cli: &Cli, services: &Services<'_>, environment: &Environment) -> Exi
             },
     } = &cli.command
     {
-        return match catalog::exec(services, name, env, *stdin, command) {
+        return Some(match catalog::exec(services, name, env, *stdin, command) {
             Ok(code) => ExitCode::from(code),
             Err(error) => fail(&error, environment),
-        };
+        });
     }
     if let Command::Ssh { name, command } = &cli.command {
-        return match catalog::ssh(services, name, command, environment.via_agent) {
-            Ok(code) => ExitCode::from(code),
-            Err(error) => fail(&error, environment),
+        return Some(
+            match catalog::ssh(services, name, command, environment.via_agent) {
+                Ok(code) => ExitCode::from(code),
+                Err(error) => fail(&error, environment),
+            },
+        );
+    }
+    if let Command::Http {
+        name,
+        path,
+        method,
+        headers,
+        auth,
+        data_stdin,
+    } = &cli.command
+    {
+        let args = guarded::HttpArgs {
+            name,
+            path,
+            method,
+            headers,
+            auth,
+            data_stdin: *data_stdin,
         };
+        return Some(
+            match guarded::http(services, &args, environment.via_agent) {
+                Ok(code) => ExitCode::from(code),
+                Err(error) => fail(&error, environment),
+            },
+        );
     }
-    match execute(cli, services, environment) {
-        Ok(text) => print(&text),
-        Err(error) => fail(&error, environment),
-    }
+    None
 }
 
 /// Reports a failed command and returns its exit code.
@@ -170,9 +211,11 @@ fn execute(
         Command::Backup { file } => transfer::backup(services, file),
         Command::Migrate { action } => migrate::run(services, environment, action),
         Command::Doctor => transfer::doctor(services, environment),
-        Command::Hook { .. } | Command::Mcp | Command::Ssh { .. } | Command::Agent { .. } => {
-            Ok(String::new())
-        }
+        Command::Hook { .. }
+        | Command::Mcp
+        | Command::Ssh { .. }
+        | Command::Http { .. }
+        | Command::Agent { .. } => Ok(String::new()),
     }
 }
 

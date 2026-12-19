@@ -28,6 +28,8 @@ pub enum Field {
     Passphrase,
     SecretAction,
     SecretOutcome,
+    HostKeys,
+    HttpRequest,
 }
 
 /// Why a value was rejected.

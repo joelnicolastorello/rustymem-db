@@ -59,6 +59,15 @@ impl<'a> RevealSecret<'a> {
         self.release(name, SecretAction::Ssh, Some(command))
     }
 
+    /// The secret for `rustymem http`, naming the method and URL in the question and the log.
+    pub(crate) fn for_http(
+        &self,
+        name: &str,
+        command: CommandLine,
+    ) -> Result<SecretValue, AppError> {
+        self.release(name, SecretAction::Http, Some(command))
+    }
+
     // Checks that a secret is stored before asking, so nobody approves a request that cannot
     // succeed, then asks and reads it.
     fn release(

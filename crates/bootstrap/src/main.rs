@@ -8,13 +8,13 @@ use std::process::ExitCode;
 use rustymem_application::AppError;
 use rustymem_infrastructure::{
     ApprovalChannels, ApprovalWording, BackupFiles, BundleFiles, ChildPrograms, CodesignInspector,
-    JsonlTranscripts, KeyringVault, MarkdownFiles, SqliteStore, SystemApprover, SystemClock,
-    default_database_path,
+    JsonlTranscripts, KeyringVault, MarkdownFiles, SealKeeper, SqliteStore, SystemApprover,
+    SystemClock, default_database_path,
 };
 use rustymem_presentation::{
     APPROVAL_ALLOW, APPROVAL_DENY, APPROVAL_TERMINAL_HINT, APPROVAL_TITLE, APPROVAL_YES, Cli,
-    Command, Environment, NO_HOME, Services, approval_question, fail_startup, owner_reason, parse,
-    run,
+    Command, ConfigAction, CredAction, Environment, MigrateAction, NO_HOME, Services,
+    approval_question, fail_startup, owner_reason, parse, run,
 };
 
 const KEYCHAIN_SERVICE: &str = "rustymem-db";
@@ -25,6 +25,10 @@ const APPROVAL_VARIABLE: &str = "RUSTYMEM_APPROVAL";
 // Parses the arguments, opens the database and runs the command.
 fn main() -> ExitCode {
     let raw: Vec<OsString> = std::env::args_os().collect();
+    #[cfg(unix)]
+    if let Some(code) = rustymem_infrastructure::answer_askpass(&raw) {
+        return code;
+    }
     let cli = match parse(raw.clone()) {
         Ok(cli) => cli,
         Err(code) => return code,
@@ -48,6 +52,10 @@ fn run_here(cli: &Cli) -> ExitCode {
     let opened = SqliteStore::open(&path).and_then(|store| Ok((store.schema_version()?, store)));
     let (schema, store) = match opened {
         Ok(opened) => opened,
+        Err(error) => return fail_startup(cli, &error),
+    };
+    let keeper = match SealKeeper::new(&store, &path) {
+        Ok(keeper) => keeper,
         Err(error) => return fail_startup(cli, &error),
     };
     let vault = KeyringVault::new(KEYCHAIN_SERVICE);
@@ -74,16 +82,60 @@ fn run_here(cli: &Cli) -> ExitCode {
         receiver: &ChildPrograms,
         signatures: &CodesignInspector,
         approver: &approver,
-        secret_log: &store,
+        secret_log: &keeper,
+        integrity: &keeper,
+        grants: &keeper,
+        http: &ChildPrograms,
+        scanner: &ChildPrograms,
     };
-    let environment = Environment {
+    let environment = environment(&path, schema);
+    run_sealed(cli, &services, &environment, &keeper)
+}
+
+// Runs the command; one that changes sealed settings or credentials seals the result again
+// when the state was intact before it.
+fn run_sealed(
+    cli: &Cli,
+    services: &Services<'_>,
+    environment: &Environment,
+    keeper: &SealKeeper<'_>,
+) -> ExitCode {
+    let changes_seal = changes_sealed_state(&cli.command);
+    if changes_seal {
+        rustymem_application::IntegrityGuard::integrity(keeper).ok();
+    }
+    let code = run(cli, services, environment);
+    if changes_seal {
+        keeper.refresh().ok();
+    }
+    code
+}
+
+// Commands that may change sealed settings or credentials; secret uses seal as they log.
+fn changes_sealed_state(command: &Command) -> bool {
+    match command {
+        Command::Cred { action } => matches!(
+            action,
+            CredAction::Add(_)
+                | CredAction::Rm { .. }
+                | CredAction::Bind { .. }
+                | CredAction::Pin { .. }
+        ),
+        Command::Config { action } => matches!(action, Some(ConfigAction::Set { .. })),
+        Command::Migrate { action } => matches!(action, MigrateAction::Import(_)),
+        _ => false,
+    }
+}
+
+// Facts about this installation, for `doctor` and error texts.
+fn environment(path: &std::path::Path, schema: u32) -> Environment {
+    Environment {
         database: path.display().to_string(),
         schema,
         version: env!("CARGO_PKG_VERSION"),
         codex_sandbox: std::env::var_os("CODEX_SANDBOX").is_some(),
         via_agent: agent::is_caller(),
-    };
-    run(cli, &services, &environment)
+    }
 }
 
 // The approver with the texts of the presentation layer.

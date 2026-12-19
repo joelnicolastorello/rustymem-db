@@ -4,16 +4,16 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use rustymem_domain::{
-    Credential, CredentialName, DailyBackupName, Description, Memory, MemoryName, Passphrase,
-    ResultLimit, SecretRequest, SecretUse, SecretValue, SessionId, SettingKey, Settings, Timestamp,
-    TopicName,
+    Credential, CredentialName, DailyBackupName, Description, Host, HostKeys, Memory, MemoryName,
+    Passphrase, Port, ResultLimit, SecretAction, SecretRequest, SecretUse, SecretValue, SessionId,
+    SettingKey, Settings, Timestamp, TopicName,
 };
 
 use crate::error::AppError;
 use crate::views::{
-    Approval, BinarySignature, ExportBundle, MemoryFilter, MemorySummary, MigrationPayload,
-    RawMapping, RawMemory, SearchQuery, SearchResults, SecretDelivery, SessionState, SshTarget,
-    TopicSummary, TranscriptDelta,
+    Approval, BinarySignature, ExportBundle, HttpRequest, Integrity, LogChain, MemoryFilter,
+    MemorySummary, MigrationPayload, RawMapping, RawMemory, SearchQuery, SearchResults,
+    SecretDelivery, SessionState, SshTarget, TopicSummary, TranscriptDelta,
 };
 
 /// Stored memories.
@@ -102,6 +102,55 @@ pub trait SshConnector {
         command: &[OsString],
         secret: &SecretValue,
     ) -> Result<u8, AppError>;
+}
+
+/// Tells whether the security state (approval settings, credential destinations and bindings,
+/// remembered approvals and the newest log entry) is the one rustymem last sealed with its own
+/// key, so an edit of the database file outside rustymem is noticed (decision 0025).
+pub trait IntegrityGuard {
+    /// The state of the seal when the command started.
+    fn integrity(&self) -> Result<Integrity, AppError>;
+    /// Seals the current state as the owner's, making a key when there is none; only after the
+    /// owner approved (`cred seal`).
+    fn reseal(&self) -> Result<(), AppError>;
+    /// Whether each log entry still follows the one before it.
+    fn log_chain(&self) -> Result<LogChain, AppError>;
+    /// Forgets the seal and deletes its key, after `cred handover` gave every secret to a new
+    /// build that cannot read this build's key.
+    fn release(&self) -> Result<(), AppError>;
+}
+
+/// Sends one HTTPS request to a credential's own host through a fixed client that reads no
+/// configuration and follows no redirect; the secret goes only into the request, and the reply
+/// reaches us with it hidden. Returns the client's exit code.
+pub trait HttpClient {
+    fn send(&self, request: &HttpRequest, secret: &SecretValue) -> Result<u8, AppError>;
+}
+
+/// Reads a host's public ssh keys, for pinning.
+pub trait HostKeyScanner {
+    /// The keys the host offers, one `TYPE BASE64` per line.
+    fn scan(&self, host: &Host, port: Option<Port>) -> Result<String, AppError>;
+    /// The SHA256 fingerprint of each key, as ssh shows them.
+    fn fingerprints(&self, keys: &HostKeys) -> Vec<String>;
+}
+
+/// Approvals that cover later uses of a credential for a while (`approval-window`).
+pub trait ApprovalGrants {
+    /// Remembers that `action` on `credential` is approved until `until`.
+    fn grant(
+        &self,
+        credential: &CredentialName,
+        action: SecretAction,
+        until: Timestamp,
+    ) -> Result<(), AppError>;
+    /// Whether an approval still covers `action` on `credential` at `now`.
+    fn covered(
+        &self,
+        credential: &CredentialName,
+        action: SecretAction,
+        now: Timestamp,
+    ) -> Result<bool, AppError>;
 }
 
 /// Gives secrets to another build of rustymem, which stores each one as its own.

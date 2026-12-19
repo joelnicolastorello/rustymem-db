@@ -2,19 +2,21 @@
 
 use rusqlite::{OptionalExtension, params};
 use rustymem_application::{AppError, CredentialRepository, Entity};
-use rustymem_domain::{Binding, Credential, CredentialName, SecretState, TopicName};
+use rustymem_domain::{Binding, Credential, CredentialName, HostKeys, SecretState, TopicName};
 
 use super::{SqliteStore, rows, storage};
 
 const FIND: &str = r"
-SELECT name, topic, kind, host, port, username, note, has_secret, created_at, updated_at, bound
+SELECT name, topic, kind, host, port, username, note, has_secret, created_at, updated_at, bound,
+    host_keys
 FROM credential_rows
 WHERE name = ?1";
 
 const UPSERT: &str = r"
 INSERT INTO credentials
-    (name, topic_id, kind, host, port, username, note, has_secret, created_at, updated_at, bound)
-VALUES (?1, (SELECT id FROM topics WHERE name = ?2), ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+    (name, topic_id, kind, host, port, username, note, has_secret, created_at, updated_at, bound,
+        host_keys)
+VALUES (?1, (SELECT id FROM topics WHERE name = ?2), ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
 ON CONFLICT (name) DO UPDATE
 SET topic_id = excluded.topic_id,
     kind = excluded.kind,
@@ -24,17 +26,20 @@ SET topic_id = excluded.topic_id,
     note = excluded.note,
     has_secret = excluded.has_secret,
     updated_at = excluded.updated_at,
-    bound = excluded.bound";
+    bound = excluded.bound,
+    host_keys = excluded.host_keys";
 
 const DELETE: &str = "DELETE FROM credentials WHERE name = ?1";
 
 const ALL: &str = r"
-SELECT name, topic, kind, host, port, username, note, has_secret, created_at, updated_at, bound
+SELECT name, topic, kind, host, port, username, note, has_secret, created_at, updated_at, bound,
+    host_keys
 FROM credential_rows
 ORDER BY name";
 
 const BY_TOPIC: &str = r"
-SELECT name, topic, kind, host, port, username, note, has_secret, created_at, updated_at, bound
+SELECT name, topic, kind, host, port, username, note, has_secret, created_at, updated_at, bound,
+    host_keys
 FROM credential_rows
 WHERE topic = ?1
 ORDER BY name";
@@ -69,6 +74,7 @@ impl CredentialRepository for SqliteStore {
                     credential.created.unix_seconds(),
                     credential.updated.unix_seconds(),
                     credential.binding == Binding::Bound,
+                    credential.host_keys.as_ref().map(HostKeys::as_text),
                 ],
             )
             .map(drop)

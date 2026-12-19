@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.8.0 (2026-12-19)
+
+Decision 0025.
+
+- `rustymem ssh` no longer uses sshpass. ssh asks rustymem itself for the password
+  (`SSH_ASKPASS`) over a private one-time socket that answers one login prompt. The password is
+  in no variable, argument or file, and standard input now reaches the remote command (macOS
+  and Linux, OpenSSH 8.4 or later).
+- New `cred pin NAME [--keys-stdin | --clear]`: pins a host's ssh keys and prints their
+  fingerprints. With pins, `rustymem ssh` accepts no other key. Replacing or clearing pins asks
+  the owner.
+- The seal. A key that only rustymem reads from the keychain seals the approval settings, each
+  credential's destination, binding and pins, the remembered approvals and the log, and chains
+  every log entry to the one before it. A change made outside rustymem shows in `doctor`. Until
+  `cred seal`, every use of a secret then asks and `cred exec` is off. New `cred seal` and
+  `cred log --verify`.
+- New setting `exec on|off` (strict mode). Turning it back on asks the owner.
+- New `rustymem http NAME PATH`: one HTTPS request to the credential's own host, with the
+  secret as a bearer token, basic authentication or a named header. It goes through the system
+  curl configured on its standard input: no curlrc, no redirects, HTTPS only. The agent runs it
+  with bound credentials.
+- New setting `approval-window` (minutes, 0..480, default 0 = ask every time). One approval
+  covers the same credential and action for that long. Lengthening it asks.
+- Schema 7: pinned keys, remembered approvals, the seal and the sealed log (new actions `http`,
+  `repin`, `enable-exec`, `widen-window` and `reseal`, and the outcome `remembered`).
+- `scripts/agent-service.sh install|remove|restart|status` keeps `rustymem agent` running with
+  launchd on macOS or a systemd user unit on Linux. Both installers restart it after an update.
+  `install-local-macos.sh` runs `cred seal` after installing, and `install.sh` names that step.
+
 ## 0.7.0 (2026-12-19)
 
 - macOS: every build is signed ad hoc, so each keychain secret answers only to the exact

@@ -7,7 +7,7 @@ use rustymem_application::{AppError, SecretReceiver};
 use rustymem_domain::{CredentialName, SecretValue};
 
 use super::ChildPrograms;
-use super::ssh::{KEPT, SYSTEM_PATH};
+use super::{KEPT, SYSTEM_PATH};
 
 impl SecretReceiver for ChildPrograms {
     fn receive(

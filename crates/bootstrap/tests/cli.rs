@@ -476,6 +476,9 @@ fn a_new_database_asks_before_secrets_and_an_upgraded_one_keeps_its_choice() {
         "DELETE FROM settings WHERE key = 'reveal-confirm';
          DROP VIEW credential_rows;
          ALTER TABLE credentials DROP COLUMN bound;
+         ALTER TABLE credentials DROP COLUMN host_keys;
+         DROP TABLE approval_grants;
+         DROP TABLE integrity;
          CREATE VIEW credential_rows AS SELECT 1;
          PRAGMA user_version = 3;",
     );

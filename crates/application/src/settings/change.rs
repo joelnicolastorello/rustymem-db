@@ -6,7 +6,7 @@ use crate::credentials::SecretGate;
 use crate::error::AppError;
 use crate::ports::SettingsRepository;
 
-/// Validates and saves one setting; turning approvals off needs an approval.
+/// Validates and saves one setting; a change that weakens a rule needs an approval.
 pub struct ChangeSetting<'a> {
     settings: &'a dyn SettingsRepository,
     gate: &'a SecretGate<'a>,
@@ -19,22 +19,34 @@ impl<'a> ChangeSetting<'a> {
         Self { settings, gate }
     }
 
-    /// Parses the key and value, asks first when the change turns approvals off, then saves.
+    /// Parses the key and value, asks first when the change weakens a rule (approvals off,
+    /// `cred exec` back on, a longer approval window), then saves.
     pub fn execute(&self, key: &str, value: &str) -> Result<Settings, AppError> {
         let key = SettingKey::parse(key)?;
         let current = self.settings.load()?;
         let changed = current.with(key, value)?;
-        if current.reveal_confirm == RevealConfirm::On
-            && changed.reveal_confirm == RevealConfirm::Off
-        {
+        if let Some(action) = weakening(&current, &changed) {
             self.gate.admit(SecretRequest {
-                action: SecretAction::DisableConfirm,
+                action,
                 credential: None,
                 command: None,
             })?;
         }
         self.settings.store(key, &changed)?;
         Ok(changed)
+    }
+}
+
+// The request a change needs, when it weakens a rule.
+fn weakening(current: &Settings, changed: &Settings) -> Option<SecretAction> {
+    if current.reveal_confirm == RevealConfirm::On && changed.reveal_confirm == RevealConfirm::Off {
+        Some(SecretAction::DisableConfirm)
+    } else if !current.exec && changed.exec {
+        Some(SecretAction::EnableExec)
+    } else if changed.approval_window > current.approval_window {
+        Some(SecretAction::WidenWindow)
+    } else {
+        None
     }
 }
 

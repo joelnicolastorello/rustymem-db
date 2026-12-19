@@ -50,11 +50,14 @@ is published.
   with `rekey-keychain-macos.sh` (`cred handover`, one Touch ID) **before** replacing the binary,
   because only the installed build, in its place, may delete its items. Never move a secret
   from a copy of the old binary.
+- From 0.8.0 a reinstall also hands over the seal (decision 0025): the install script runs
+  `cred seal` with the new build, a second Touch ID. `rustymem agent` runs at login on this Mac
+  (`scripts/agent-service.sh`, launchd `io.github.rustymem.agent`); the installers restart it.
 
 ## Published
 
 Public: https://github.com/joelnicolastorello/rustymem-db. Tag `v0.7.0` (2026-12-19) is the
-latest published release.
+latest published release; 0.8.0 is built and tested on the Mac, not committed or published yet.
 Each `v*` tag runs `release.yml` (Linux and Windows) and `release-macos.yml` (both macOS archives
 on one runner, with provenance; it waits for a runner without holding anything up). If no macOS
 runner comes, cancel nothing by hand: run `sh scripts/release-macos.sh` from the tagged commit
@@ -95,3 +98,13 @@ local `verify.sh` runs.
   secrets moved from 0.6.0 with no prompt; backup of the database and the 0.6.0 binary in
   `~/Documents/backups/rustymem-db/2026-12-19-antes-traspaso/`. The agent tried in Claude Code's
   Linux sandbox in LXC 107 (needs `allowAllUnixSockets` and `enableWeakerNestedSandbox`).
+- 2026-12-19, 0.8.0 (not published yet; decision 0025, schema 7): `rustymem ssh` through
+  rustymem's own askpass channel instead of sshpass, pinned host keys (`cred pin`), the seal
+  (HMAC key in the keychain service `rustymem-db-integrity`, chained log, `cred seal`,
+  `cred log --verify`), strict mode (`exec off`), `rustymem http` through curl configured on
+  stdin, and `approval-window` (0 = Touch ID every time, the default; the owner asked for it to
+  be a setting because the two ideas clash). Tried on the Mac with a throwaway database: ssh to
+  the Proxmox through askpass, pins (fingerprints matched ssh-keygen; a wrong pin refused),
+  http with bearer, header, basic and a body against httpbin (secret masked, no redirects),
+  and the seal (one Touch ID; legit changes keep it, a hand edit, an edited log row or a
+  deleted key break it). The agent service was added the same day.

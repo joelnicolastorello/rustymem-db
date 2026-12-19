@@ -7,6 +7,8 @@ mod credential;
 mod error;
 mod exec_policy;
 mod folder;
+mod host_keys;
+mod http;
 mod memory;
 mod passphrase;
 mod search;
@@ -31,6 +33,8 @@ pub use credential::{
 pub use error::{DomainError, Field, Reason};
 pub use exec_policy::refused_program;
 pub use folder::topic_for_folder;
+pub use host_keys::HostKeys;
+pub use http::{HeaderLine, HttpAuth, HttpMethod, HttpPath};
 pub use memory::{Memory, MemoryKind, Pin, Status, UnusedDays};
 pub use passphrase::Passphrase;
 pub use search::{ResultLimit, SearchText};
@@ -38,6 +42,6 @@ pub use secret_access::{
     CommandLine, RevealConfirm, SECRET_LOG_KEEP, SecretAction, SecretOutcome, SecretRequest,
     SecretUse,
 };
-pub use settings::{IndexBudget, SettingKey, Settings};
+pub use settings::{ApprovalWindow, IndexBudget, SettingKey, Settings};
 pub use text::{Body, Description, MemoryName, TopicName};
 pub use time::Timestamp;

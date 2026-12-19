@@ -5,9 +5,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
-use rustymem_domain::DEFAULT_SECRET_VARIABLE;
 
 use crate::messages;
+
+pub use crate::cred_cli::{CredAction, CredArgs};
 
 /// Long-term memory for AI coding assistants, stored in SQLite.
 #[derive(Debug, Parser)]
@@ -113,9 +114,10 @@ pub enum Command {
     ///
     /// Listens on a Unix socket only you can open (macOS and Linux). Start the assistant with
     /// `RUSTYMEM_AGENT` set to that socket: its `rustymem` then forwards each command here. The
-    /// agent runs memory commands, credential metadata, `cred bind` and `rustymem ssh` with bound
-    /// credentials; it refuses `cred exec`, `cred rm`, `migrate`, `export`, `import`, `backup`,
-    /// `config set` and `--db`. Approvals still ask you (Touch ID on macOS).
+    /// agent runs memory commands, credential metadata, `cred bind`, `cred pin`, and `rustymem
+    /// ssh` and `rustymem http` with bound credentials; it refuses `cred exec`, `cred rm`,
+    /// `cred handover`, `cred seal`, `migrate`, `export`, `import`, `backup`, `config set` and
+    /// `--db`. Approvals still ask you (Touch ID on macOS).
     Agent {
         /// The socket; by default `agent.sock` next to the default database.
         #[arg(long, value_name = "PATH")]
@@ -125,15 +127,42 @@ pub enum Command {
     ///
     /// rustymem builds the whole ssh command line: the stored host, port and user, no
     /// configuration file, no keys, agents or forwardings. Only the remote command is yours. The
-    /// password reaches ssh's prompt through sshpass (looked for in /usr/bin, /usr/local/bin and
-    /// /opt/homebrew/bin, never in PATH), and the output hides it. Standard input is not passed
-    /// on. Works with bound and open credentials.
+    /// password reaches ssh's prompt through rustymem's own one-time askpass channel, never a
+    /// variable or argument, and the output hides it. With pinned host keys (`cred pin`) ssh
+    /// accepts only those; otherwise a new host is learned once and a changed key refused. Works
+    /// with bound and open credentials (macOS and Linux).
     #[command(after_help = "Example: rustymem ssh proxmox -- pct list")]
     Ssh {
         name: String,
         /// The remote command and its arguments, after `--`.
         #[arg(last = true, required = true, value_name = "COMMAND [ARGS]...")]
         command: Vec<OsString>,
+    },
+    /// Send one HTTPS request to a credential's own host, with its secret.
+    ///
+    /// The URL is always `https://` plus the stored host and port; only the path, method and
+    /// extra headers are yours. The secret goes into the request as `--auth` says, through the
+    /// system curl configured on its standard input (no curlrc, no redirects, HTTPS only), and
+    /// the reply hides it. Exits with curl's code.
+    #[command(
+        after_help = "Example: rustymem http jellyfin --auth header=X-Emby-Token /System/Info"
+    )]
+    Http {
+        name: String,
+        /// The path and query, starting with `/`.
+        path: String,
+        /// GET, POST, PUT, PATCH, DELETE or HEAD.
+        #[arg(long, default_value = "GET")]
+        method: String,
+        /// An extra header `Name: value`; repeatable. Never Authorization or Host.
+        #[arg(long = "header", value_name = "HEADER")]
+        headers: Vec<String>,
+        /// How the secret is sent: bearer, basic (with the stored user) or header=NAME.
+        #[arg(long, default_value = "bearer")]
+        auth: String,
+        /// Send standard input as the request body.
+        #[arg(long)]
+        data_stdin: bool,
     },
     /// Entry points for Claude Code hooks; they read the hook JSON from standard input.
     Hook {
@@ -149,7 +178,7 @@ pub enum MigrateAction {
     /// (Argon2id and XChaCha20-Poly1305). Lose the passphrase and the file cannot be opened.
     Export(MigrateExportArgs),
     /// Restore a bundle into an empty database. With --replace the current database is copied
-    /// next to itself first (memory-before-import-<unix seconds>.db) and then replaced.
+    /// next to itself first (`memory-before-import-<unix seconds>.db`) and then replaced.
     Import(MigrateImportArgs),
 }
 
@@ -227,97 +256,6 @@ pub enum TopicAction {
     Show { name: String },
     /// Create a topic or change its one-line description.
     Set { name: String, description: String },
-}
-
-/// Credential subcommands.
-#[derive(Debug, Subcommand)]
-pub enum CredAction {
-    /// Create or update a credential; given fields replace stored ones.
-    Add(CredArgs),
-    /// Show a credential; --reveal prints only its secret.
-    Show {
-        name: String,
-        #[arg(long)]
-        reveal: bool,
-    },
-    /// List credentials.
-    List {
-        #[arg(short, long)]
-        topic: Option<String>,
-    },
-    /// Delete a credential and its secret.
-    Rm { name: String },
-    /// Bind a credential to its host (`on`): only `rustymem ssh` uses its secret, and its host,
-    /// port, user and kind stay as stored. `off` lets `cred exec` use it again, after the owner
-    /// approves.
-    Bind {
-        name: String,
-        #[arg(value_parser = ["on", "off"])]
-        state: String,
-    },
-    /// Give every stored secret to a new build of rustymem installed at BINARY, which keeps them
-    /// as its own; always asks the owner. On macOS the keychain then trusts that exact binary
-    /// and no other build, even one signed with the same identity. The install scripts run it.
-    Handover {
-        /// The new rustymem binary.
-        #[arg(long)]
-        to: PathBuf,
-        /// Only these credentials (by default every one with a stored secret).
-        names: Vec<String>,
-    },
-    /// Show the newest requests for secrets: when, what asked, for which credential and
-    /// command, and whether the secret was handed out. Never shows a secret.
-    Log {
-        /// How many entries, 1 to 50.
-        #[arg(short = 'n', long, default_value_t = 20)]
-        limit: u32,
-    },
-    /// Run a program with the secret in an environment variable.
-    ///
-    /// The secret goes from the keychain straight into the program's environment, so it never
-    /// passes through a shell `$(...)`, the command line or the terminal. The program starts
-    /// directly (no shell) with its arguments and the rest of the environment, and its exit code
-    /// becomes this command's (128 plus the signal when a signal ended it). Other processes of
-    /// the same user can read a running program's environment.
-    #[command(after_help = "Example: rustymem cred exec box --env PGPASSWORD -- psql -h host db")]
-    Exec {
-        name: String,
-        /// Variable that receives the secret.
-        #[arg(long, value_name = "VAR", default_value = DEFAULT_SECRET_VARIABLE)]
-        env: String,
-        /// Write the secret and a newline to the program's standard input instead (`sudo -S`).
-        #[arg(long, conflicts_with = "env")]
-        stdin: bool,
-        /// The program and its arguments, after `--`.
-        #[arg(last = true, required = true, value_name = "PROGRAM [ARGS]...")]
-        command: Vec<OsString>,
-    },
-}
-
-/// Credential fields.
-#[derive(Debug, Args)]
-pub struct CredArgs {
-    pub name: String,
-    #[arg(short, long)]
-    pub topic: Option<String>,
-    /// ssh, http, database, api or other.
-    #[arg(short, long)]
-    pub kind: Option<String>,
-    #[arg(long)]
-    pub host: Option<String>,
-    #[arg(long)]
-    pub port: Option<u32>,
-    #[arg(short, long)]
-    pub user: Option<String>,
-    #[arg(long)]
-    pub note: Option<String>,
-    /// Read the secret from standard input, or ask for it without echo at a terminal; it goes to
-    /// the system keychain only.
-    #[arg(long)]
-    pub secret_stdin: bool,
-    /// Bind the secret to the host: only `rustymem ssh` may use it (see `cred bind`).
-    #[arg(long)]
-    pub bound: bool,
 }
 
 /// Settings subcommands.

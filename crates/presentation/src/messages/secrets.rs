@@ -23,7 +23,15 @@ pub fn approval_question(request: &SecretRequest) -> String {
         .credential
         .as_ref()
         .map_or("?", CredentialName::as_str);
-    let wants = match request.action {
+    let wants = wants(request, name);
+    format!(
+        "A command on this computer asked rustymem to {wants}. Allow it? If you did not expect this, choose {APPROVAL_DENY}."
+    )
+}
+
+// What the request would do, for the approval question.
+fn wants(request: &SecretRequest, name: &str) -> String {
+    match request.action {
         SecretAction::Reveal => format!("print the secret of the credential {name}"),
         SecretAction::Exec => {
             let command = request.command.as_ref();
@@ -54,10 +62,24 @@ pub fn approval_question(request: &SecretRequest) -> String {
                 "give every stored secret to the program {shown}, which keeps them as its own; allow it only right after you installed a new rustymem there"
             )
         }
-    };
-    format!(
-        "A command on this computer asked rustymem to {wants}. Allow it? If you did not expect this, choose {APPROVAL_DENY}."
-    )
+        SecretAction::Http => {
+            let shown = request.command.as_ref().map_or("?", CommandLine::as_str);
+            format!("send the secret of the credential {name} with this request: {shown}")
+        }
+        SecretAction::Repin => {
+            format!("replace or clear the pinned ssh host keys of the credential {name}")
+        }
+        SecretAction::EnableExec => {
+            "let `cred exec` give secrets to programs again (exec on)".to_owned()
+        }
+        SecretAction::WidenWindow => {
+            "let one approval cover more minutes of later uses (a longer approval-window)"
+                .to_owned()
+        }
+        SecretAction::Reseal => {
+            "seal the current security settings and credentials as yours; allow it only right after you ran `rustymem cred seal`".to_owned()
+        }
+    }
 }
 
 /// Text for a secret that was not handed out.
@@ -77,6 +99,12 @@ pub(crate) const fn not_approved(refusal: Refusal) -> &'static str {
         }
         Refusal::Unbound => {
             "secret not handed out: through `rustymem agent` (a sandboxed assistant), `rustymem ssh` uses only credentials bound to their host; the owner binds one with `rustymem cred bind NAME on`"
+        }
+        Refusal::ExecOff => {
+            "secret not handed out: `cred exec` is off (strict mode, or the seal is broken); use `rustymem ssh` or `rustymem http`, or the owner runs `rustymem config set exec on`"
+        }
+        Refusal::Tampered => {
+            "secret not handed out: the security settings changed outside rustymem (the seal is broken); check `rustymem doctor`, and the owner runs `rustymem cred seal` if the change was theirs"
         }
         Refusal::Bound => {
             "secret not handed out: the credential is bound to its host, so only `rustymem ssh NAME -- COMMAND` uses it and its host, port, user and kind stay as stored; `rustymem cred bind NAME off` frees it after the owner approves"
@@ -113,6 +141,14 @@ pub fn owner_reason(request: &SecretRequest) -> String {
             let binary = request.command.as_ref().map_or("?", CommandLine::as_str);
             format!("give every password to the new rustymem at {binary}")
         }
+        SecretAction::Http => {
+            let command = request.command.as_ref().map_or("?", CommandLine::as_str);
+            format!("send the password of the credential {name} with: {command}")
+        }
+        SecretAction::Repin => format!("change the trusted host keys of the credential {name}"),
+        SecretAction::EnableExec => "let programs receive passwords again".to_owned(),
+        SecretAction::WidenWindow => "remember approvals for longer".to_owned(),
+        SecretAction::Reseal => "seal the security settings as yours".to_owned(),
     }
 }
 
@@ -124,8 +160,14 @@ pub(crate) fn secret_use_line(entry: &SecretUse) -> String {
         .as_ref()
         .map_or("all secrets", CredentialName::as_str);
     let target = match (request.action, &request.command) {
-        (SecretAction::DisableConfirm, _) => String::new(),
-        (SecretAction::Exec | SecretAction::Ssh, Some(command)) => {
+        (
+            SecretAction::DisableConfirm
+            | SecretAction::EnableExec
+            | SecretAction::WidenWindow
+            | SecretAction::Reseal,
+            _,
+        ) => String::new(),
+        (SecretAction::Exec | SecretAction::Ssh | SecretAction::Http, Some(command)) => {
             format!(" {credential} for: {}", command.as_str())
         }
         (SecretAction::Handover, Some(command)) => {
@@ -141,8 +183,8 @@ pub(crate) fn secret_use_line(entry: &SecretUse) -> String {
     )
 }
 
-/// What `cred handover` did.
-pub(crate) fn handed_over(outcome: &HandedOver) -> String {
+/// What `cred handover` did; `released` says the seal was given up for the new build.
+pub(crate) fn handed_over(outcome: &HandedOver, released: bool) -> String {
     let names = |list: &[CredentialName]| {
         list.iter()
             .map(CredentialName::as_str)
@@ -150,8 +192,13 @@ pub(crate) fn handed_over(outcome: &HandedOver) -> String {
             .join(", ")
     };
     let moved = format!("secrets handed over: {}\n", outcome.moved.len());
-    if outcome.failed.is_empty() {
+    if outcome.failed.is_empty() && !released {
         return moved;
+    }
+    if outcome.failed.is_empty() {
+        return format!(
+            "{moved}the seal now belongs to no build: run `rustymem cred seal` with the new one\n"
+        );
     }
     format!(
         "{moved}not taken by the new build, still with this one: {}; run `cred handover --to BINARY NAME...` again for them\n",
@@ -171,7 +218,7 @@ pub(crate) fn binding_changed(credential: &Credential) -> String {
 }
 
 /// What the agent answers to a command it never runs for a sandboxed assistant.
-pub const AGENT_REFUSED: &str = "rustymem: not run: through `rustymem agent` a sandboxed assistant gets memory commands, credential metadata, `cred bind` and `rustymem ssh` with bound credentials; never `cred exec`, `cred rm`, `migrate`, `export`, `import`, `backup`, `config set` or `--db`\n";
+pub const AGENT_REFUSED: &str = "rustymem: not run: through `rustymem agent` a sandboxed assistant gets memory commands, credential metadata, `cred bind`, `cred pin`, and `rustymem ssh` and `rustymem http` with bound credentials; never `cred exec`, `cred rm`, `cred handover`, `cred seal`, `migrate`, `export`, `import`, `backup`, `config set` or `--db`\n";
 /// Arguments the agent cannot carry.
 pub const AGENT_NOT_UTF8: &str = "arguments must be UTF-8 to reach rustymem agent";
 /// `rustymem agent` on Windows.

@@ -16,11 +16,13 @@ pub enum SettingKey {
     BackupKeep,
     RevealConfirm,
     Mcp,
+    Exec,
+    ApprovalWindow,
 }
 
 impl SettingKey {
     /// Every setting, in display order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Autosave,
         Self::AutosaveThreshold,
         Self::AutosaveLimit,
@@ -29,6 +31,8 @@ impl SettingKey {
         Self::BackupKeep,
         Self::RevealConfirm,
         Self::Mcp,
+        Self::Exec,
+        Self::ApprovalWindow,
     ];
 
     /// Parses a setting name.
@@ -51,6 +55,8 @@ impl SettingKey {
             Self::BackupKeep => "backup-keep",
             Self::RevealConfirm => "reveal-confirm",
             Self::Mcp => "mcp",
+            Self::Exec => "exec",
+            Self::ApprovalWindow => "approval-window",
         }
     }
 }
@@ -79,6 +85,24 @@ impl IndexBudget {
     }
 }
 
+/// Minutes one approval covers later uses of the same credential by the same action (`cred
+/// exec`, `rustymem ssh`, `rustymem http`): 0, the default, asks every time; at most 480.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub struct ApprovalWindow(u32);
+
+impl ApprovalWindow {
+    /// Parses and checks the minutes.
+    pub fn parse(raw: &str) -> Result<Self, DomainError> {
+        parse_in_range(raw, Field::SettingValue, 0, 480).map(Self)
+    }
+
+    /// The number of minutes.
+    #[must_use]
+    pub const fn minutes(self) -> u32 {
+        self.0
+    }
+}
+
 // Parses `on` or `off`.
 fn parse_switch(raw: &str) -> Result<bool, DomainError> {
     match raw.trim() {
@@ -97,6 +121,10 @@ pub struct Settings {
     pub reveal_confirm: RevealConfirm,
     /// Whether `rustymem mcp` may serve memories.
     pub mcp: bool,
+    /// Whether `cred exec` may hand secrets to programs; off is the strict mode, where secrets
+    /// reach only `rustymem ssh` and `rustymem http`.
+    pub exec: bool,
+    pub approval_window: ApprovalWindow,
 }
 
 impl Default for Settings {
@@ -109,6 +137,8 @@ impl Default for Settings {
             backup: BackupPolicy::default(),
             reveal_confirm: RevealConfirm::On,
             mcp: true,
+            exec: true,
+            approval_window: ApprovalWindow::default(),
         }
     }
 }
@@ -128,6 +158,8 @@ impl Settings {
             SettingKey::BackupKeep => changed.backup.keep = BackupKeep::parse(raw)?,
             SettingKey::RevealConfirm => changed.reveal_confirm = RevealConfirm::parse(raw)?,
             SettingKey::Mcp => changed.mcp = parse_switch(raw)?,
+            SettingKey::Exec => changed.exec = parse_switch(raw)?,
+            SettingKey::ApprovalWindow => changed.approval_window = ApprovalWindow::parse(raw)?,
         }
         Ok(changed)
     }
@@ -144,6 +176,8 @@ impl Settings {
             SettingKey::BackupKeep => self.backup.keep.get().to_string(),
             SettingKey::RevealConfirm => self.reveal_confirm.as_str().to_owned(),
             SettingKey::Mcp => if self.mcp { "on" } else { "off" }.to_owned(),
+            SettingKey::Exec => if self.exec { "on" } else { "off" }.to_owned(),
+            SettingKey::ApprovalWindow => self.approval_window.minutes().to_string(),
         }
     }
 }

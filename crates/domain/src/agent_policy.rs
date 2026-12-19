@@ -1,19 +1,19 @@
 //! What a sandboxed assistant may ask `rustymem agent` to run (decision 0023).
 //!
 //! The agent runs outside the sandbox, with the database and the keychain, so it runs only
-//! commands that read or save memories, show credential metadata, narrow a credential or log in
-//! through `rustymem ssh`. Commands that hand a secret to a program of the caller's choosing or
+//! commands that read or save memories, show credential metadata, narrow a credential, pin its
+//! host keys, log in through `rustymem ssh` or call its own host through `rustymem http`. Commands that hand a secret to a program of the caller's choosing or
 //! touch files the caller names (`cred exec`, `cred rm`, `cred handover`, `migrate`, `export`,
 //! `import`, `backup`, `config set`, `--db`) are refused.
 
 /// Top-level commands the agent runs.
-const COMMANDS: [&str; 15] = [
+const COMMANDS: [&str; 16] = [
     "index", "find", "show", "list", "add", "edit", "append", "rm", "restore", "topics", "doctor",
-    "ssh", "hook", "cred", "config",
+    "ssh", "http", "hook", "cred", "config",
 ];
 
 /// `cred` subcommands the agent runs.
-const CRED: [&str; 5] = ["add", "show", "list", "log", "bind"];
+const CRED: [&str; 6] = ["add", "show", "list", "log", "bind", "pin"];
 
 /// Whether the agent runs a forwarded command, and if so whether it needs standard input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,7 +60,9 @@ pub fn agent_verdict(args: &[String]) -> AgentVerdict {
         own.windows(2).any(|pair| pair == ["--body", "-"]) || own.contains(&"--body=-");
     let stdin = command == "hook"
         || body_from_stdin
-        || (command == "cred" && own.contains(&"--secret-stdin"));
+        || (command == "http" && own.contains(&"--data-stdin"))
+        || (command == "cred"
+            && (own.contains(&"--secret-stdin") || own.contains(&"--keys-stdin")));
     AgentVerdict::Run { stdin }
 }
 

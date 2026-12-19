@@ -99,6 +99,7 @@ fn blank(name: CredentialName, now: Timestamp) -> Result<Credential, AppError> {
         note: None,
         secret: SecretState::Absent,
         binding: Binding::Open,
+        host_keys: None,
         created: now,
         updated: now,
     })

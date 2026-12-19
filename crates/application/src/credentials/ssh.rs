@@ -61,6 +61,7 @@ impl<'a> SshWithSecret<'a> {
             host,
             port: credential.port,
             username: credential.username,
+            host_keys: credential.host_keys,
         };
         let label = shown(&target, &input.command);
         let secret = RevealSecret::new(self.credentials, self.secrets, self.gate)

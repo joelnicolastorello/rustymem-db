@@ -80,6 +80,7 @@ fn credential(name: &str, stored: bool) -> Credential {
             SecretState::Absent
         },
         binding: rustymem_domain::Binding::Open,
+        host_keys: None,
         created: Timestamp::from_unix_seconds(1),
         updated: Timestamp::from_unix_seconds(1),
     }

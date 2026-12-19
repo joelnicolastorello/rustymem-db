@@ -51,6 +51,10 @@ pub enum AppError {
 /// Why a secret was not handed out while approvals are on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
+    /// `cred exec` is off (`config set exec off`, the strict mode).
+    ExecOff,
+    /// The security state differs from its seal; secrets stay locked until the owner reseals.
+    Tampered,
     /// The user said no, or the question timed out.
     Denied,
     /// There was no terminal and no dialog to ask with.

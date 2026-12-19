@@ -54,6 +54,10 @@ install_binary() {
     install -m 755 "$BUILT" "$DEST.new"
     mv -f "$DEST.new" "$DEST"
     say "Installed $("$DEST" --version) at $DEST."
+    # A running agent keeps the old code until it restarts.
+    if [ -f "$HOME/Library/LaunchAgents/io.github.rustymem.agent.plist" ]; then
+        launchctl kickstart -k "gui/$(id -u)/io.github.rustymem.agent" && say "Restarted rustymem agent."
+    fi
 }
 
 # Moves the secrets to the new build before the rename: only the installed binary, still in its
@@ -81,6 +85,8 @@ main() {
     build_and_sign
     move_secrets
     install_binary
+    # The seal key belonged to the old build; the new one seals again after one approval.
+    "$DEST" cred seal || say "Not sealed; run: $DEST cred seal"
     "$DEST" doctor
 }
 

@@ -23,9 +23,10 @@ so you use it without ever seeing it. It refuses shells, interpreters, wrappers 
 
 - SSH, first choice: `rustymem ssh <name> -- 'command'`. rustymem logs in to the credential's own
   host, port and user and builds the ssh command itself; nothing to choose but the remote command.
-  It passes no standard input. A credential bound to its host (`binding: bound` in
-  `cred show`) works only this way: `cred exec` refuses it, and never ask to unbind it.
-- SSH for what `rustymem ssh` cannot do (scp, rsync, piping input), with an open credential:
+  Standard input reaches the remote command (0.8.0 on). A credential bound to its host
+  (`binding: bound` in `cred show`) works only this way: `cred exec` refuses it, and never ask to
+  unbind it. If ssh says the host key changed, stop and tell the user; never clear the pins.
+- SSH for what `rustymem ssh` cannot do (scp, rsync), with an open credential:
   `rustymem cred exec <name> --env SSHPASS -- sshpass -e ssh user@host 'command'`; the same
   with `sshpass -e scp ...` or `rsync -e 'sshpass -e ssh' ...`.
 - PostgreSQL: `rustymem cred exec <name> --env PGPASSWORD -- psql -h host -U user db`.
@@ -33,7 +34,10 @@ so you use it without ever seeing it. It refuses shells, interpreters, wrappers 
   newline: `rustymem cred exec <name> --stdin -- sudo -S -p "" command`. Remote sudo with the
   same password as the SSH login: put the SSH password in `SSHPASS` with one `cred exec` and
   nest a second with `--stdin` for `sudo -S` on the other side.
-- An HTTP token, with curl's own variables (curl 8.3 or later):
+- HTTPS with a token, first choice (0.8.0 on): `rustymem http <name> /path [--method POST]
+  [--header 'Accept: application/json'] [--auth bearer|basic|header=X-Api-Key] [--data-stdin]`.
+  rustymem calls only the credential's own host over HTTPS and puts the secret in the request.
+- An HTTP token with `cred exec`, when `rustymem http` cannot do it (curl 8.3 or later):
   `rustymem cred exec <name> --env TOKEN -- curl -sS --variable %TOKEN --expand-header 'Authorization: Bearer {{TOKEN}}' https://host/path`.
 - Two secrets: nest one `cred exec` inside another.
 
@@ -45,9 +49,13 @@ so you use it without ever seeing it. It refuses shells, interpreters, wrappers 
 - A prompt read straight from the terminal (plain `ssh`, `sudo` without `-S`): use `sshpass -e`
   or `sudo -S` as above. There is no `sshpass` on Windows.
 - The Codex sandbox, which cannot reach the keychain: run the command outside it.
+- The strict mode (`exec` set to `off`): `cred exec` is refused; use `rustymem ssh` or
+  `rustymem http`, and never ask to turn it back on.
 
-With `reveal-confirm` on, each `cred exec` asks the user first (Touch ID on macOS) and names the
-command. Never try to read a secret: `rustymem cred show <name> --reveal` prints only to a
+With `reveal-confirm` on, each `cred exec`, `rustymem ssh` and `rustymem http` asks the user first
+(Touch ID on macOS) and names the command; with `approval-window` above 0, one approval covers
+the same credential for that many minutes. If `doctor` reports a broken seal, tell the user and
+never run `cred seal` yourself. Never try to read a secret: `rustymem cred show <name> --reveal` prints only to a
 terminal for the user, and refuses when you run it. If a task really needs the secret itself, ask
 the user to do that step.
 

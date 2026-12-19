@@ -21,20 +21,16 @@ why things are the way they are.
   agent was refused by the server once and never again.
 - `cred handover` stores back a secret the new build could not take; if that store fails too,
   the secret is gone (never seen; the error names it).
-- A `launchd` and `systemd --user` file that keeps `rustymem agent` running.
 - Windows: Windows Hello for approvals (`UserConsentVerifier`) and secrets encrypted with a
   Hello-protected key (`KeyCredentialManager`), no administrator needed; a named pipe for the agent.
 - Linux: polkit for approvals when its policy file is installed.
 - More connectors like `rustymem ssh`, where rustymem builds the command and the secret stays
   bound to its destination: `rustymem http` (a token sent only to its own URL), `rustymem psql`,
   file copies over ssh (`rustymem ssh` passes no standard input today).
-- `rustymem ssh` without sshpass (an askpass helper), and on Windows.
 - A one-step install, a Homebrew tap and `cargo binstall`.
 - A GIF of a session.
 - A broker for secrets outside the assistant's sandbox, so an assistant run in a sandbox without
   keychain access can still use them (also what the Codex sandbox needs).
-- Keep the approval setting where the assistant cannot edit it (the keychain), and make the
-  secret log tamper-evident.
 - Log the requests refused before anyone is asked (a pipe, a refused program); the log's schema
   allows only the four current outcomes.
 - MCP with more clients: Claude Code on Debian 13 used it (2026-12-18); Codex, Cursor and Claude
@@ -51,10 +47,13 @@ why things are the way they are.
 - `rustymem agent` gives a sandboxed assistant no more than the sandbox keeps from it: Claude
   Code's macOS sandbox allows the keychain service, and Claude's Read and Edit tools run outside
   the sandbox (decision 0023).
-- A credential's binding lives in the database: a program that edits the database file can lift
-  it (decision 0022).
-- `rustymem ssh` trusts a host key the first time it sees the host (`accept-new`); sshpass in
-  `/usr/local/bin` or `/opt/homebrew/bin` sits in a folder the user can write.
+- A credential's binding, pins and the approval settings live in the database. The seal notices
+  an edit, but a program running as the user can delete the seal key and the sealed rows
+  together; the database then looks never sealed and only `doctor` says so (decision 0025).
+- Without pins, `rustymem ssh` trusts a host key the first time it sees the host
+  (`accept-new`). The askpass channel needs OpenSSH 8.4 or later (`SSH_ASKPASS_REQUIRE`).
+- Each local reinstall costs two approvals on macOS: one for `cred handover`, one for
+  `cred seal`.
 - The hardened runtime that keeps `DYLD_INSERT_LIBRARIES` out of rustymem applies to macOS builds
   signed from 0.6.0 on; Touch ID works under it (tried on 2026-12-18).
 - `cred exec` hides the secret only as it is: a program told to print it reversed or encoded

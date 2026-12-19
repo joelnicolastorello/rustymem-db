@@ -17,9 +17,10 @@ mod views;
 pub use autosave::{ObserveInput, ObserveTranscript, PruneSessions};
 pub use backup::{BackupDatabase, DailyBackupOutcome, RunDailyBackup};
 pub use credentials::{
-    BindCredential, CredentialQueries, ExecInput, ExecWithSecret, HandOverSecrets, ProbeKeychain,
-    RemoveCredential, RevealSecret, SaveCredential, SaveCredentialInput, SecretGate,
-    SecretLogQuery, SshInput, SshWithSecret,
+    BindCredential, CredentialQueries, ExecInput, ExecWithSecret, HandOverSecrets, HttpInput,
+    HttpWithSecret, PinHostKeys, PinSource, ProbeKeychain, RemoveCredential, RevealSecret,
+    SaveCredential, SaveCredentialInput, SealState, SecretGate, SecretLogQuery, SshInput,
+    SshWithSecret,
 };
 pub use error::{AppError, BundleFailure, Entity, Refusal};
 pub use memories::{
@@ -28,10 +29,11 @@ pub use memories::{
 };
 pub use migration::{ExportMigration, ImportMigration, MigrationImportInput};
 pub use ports::{
-    Approver, BackupFolder, Clock, CredentialRepository, DatabaseBackup, MemoryRepository,
-    MemorySink, MemorySource, MigrationArchive, ProgramRunner, SearchIndex, SecretReceiver,
-    SecretUseLog, SecretVault, SessionRepository, SettingsRepository, SignatureInspector,
-    SshConnector, TopicRepository, TranscriptReader, UnitOfWork,
+    ApprovalGrants, Approver, BackupFolder, Clock, CredentialRepository, DatabaseBackup,
+    HostKeyScanner, HttpClient, IntegrityGuard, MemoryRepository, MemorySink, MemorySource,
+    MigrationArchive, ProgramRunner, SearchIndex, SecretReceiver, SecretUseLog, SecretVault,
+    SessionRepository, SettingsRepository, SignatureInspector, SshConnector, TopicRepository,
+    TranscriptReader, UnitOfWork,
 };
 pub use search::{Search, SearchInput};
 pub use settings::{ChangeSetting, SettingsQuery};
@@ -39,8 +41,8 @@ pub use topics::{DescribeTopic, TopicQueries};
 pub use transfer::{ExportMemories, ImportInput, ImportMemories, ImportReport, Skipped};
 pub use views::{
     Approval, BinarySignature, ExportBundle, ExportedMigration, FolderIndex, HandedOver,
-    ImportedMigration, KeychainProbe, MemoryFilter, MemorySummary, MigrationPayload,
-    MigrationSecret, ProbeStep, RawMapping, RawMemory, Screen, SearchQuery, SearchResults,
-    SecretDelivery, SessionIndex, SessionState, SshTarget, TopicContents, TopicSummary,
-    TranscriptDelta,
+    HttpRequest, ImportedMigration, Integrity, KeychainProbe, LogChain, MemoryFilter,
+    MemorySummary, MigrationPayload, MigrationSecret, Pinned, ProbeStep, RawMapping, RawMemory,
+    Screen, SearchQuery, SearchResults, SecretDelivery, SessionIndex, SessionState, SshTarget,
+    TopicContents, TopicSummary, TranscriptDelta,
 };

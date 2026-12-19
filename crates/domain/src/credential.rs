@@ -3,6 +3,7 @@
 use std::fmt;
 
 use crate::error::{DomainError, Field, Reason};
+use crate::host_keys::HostKeys;
 use crate::text::{Description, TopicName, check_line, check_slug};
 use crate::time::Timestamp;
 
@@ -236,6 +237,8 @@ pub struct Credential {
     pub note: Option<Description>,
     pub secret: SecretState,
     pub binding: Binding,
+    /// The ssh host keys `rustymem ssh` accepts; none pinned means the user's own known hosts.
+    pub host_keys: Option<HostKeys>,
     pub created: Timestamp,
     pub updated: Timestamp,
 }

@@ -112,6 +112,7 @@ mod tests {
                     SecretState::Absent
                 },
                 binding: self.binding,
+                host_keys: None,
                 created: Timestamp::from_unix_seconds(1),
                 updated: Timestamp::from_unix_seconds(1),
             }))

@@ -82,6 +82,8 @@ pub(super) fn doctor(
     let used = render::index(&index).chars().count();
     let budget = usize::try_from(index.budget.get()).unwrap_or(usize::MAX);
     let mut text = messages::doctor(environment, memories, credentials, topics.len(), &keychain);
+    text.push_str(messages::seal_line(services.integrity.integrity()?));
+    text.push_str(&messages::log_chain(services.integrity.log_chain()?));
     text.push_str(&messages::index_usage(used, budget));
     let (backups, backup_warning) = backups_report(services, &settings);
     text.push_str(&backups);

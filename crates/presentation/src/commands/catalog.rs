@@ -109,14 +109,14 @@ pub(super) fn credentials(
             }
         }
         CredAction::Exec { .. } => Ok(String::new()),
-        CredAction::Log { limit } => {
-            let entries = SecretLogQuery::new(services.secret_log).recent(*limit)?;
-            if json {
-                views::json(&entries.iter().map(SecretUseView::from).collect::<Vec<_>>())
-            } else {
-                Ok(render::secret_log(&entries))
-            }
-        }
+        CredAction::Log { verify: true, .. } => super::guarded::verify_log(services),
+        CredAction::Pin {
+            name,
+            keys_stdin,
+            clear,
+        } => super::guarded::pin(services, name, *keys_stdin, *clear),
+        CredAction::Seal => super::guarded::seal(services),
+        CredAction::Log { limit, .. } => log(services, *limit, json),
         CredAction::Bind { name, state } => bind(services, name, state),
         CredAction::Handover { to, names } => handover(services, to, names),
         CredAction::Rm { name } => {
@@ -124,6 +124,16 @@ pub(super) fn credentials(
                 .execute(name)?;
             Ok(messages::saved("credential removed", name))
         }
+    }
+}
+
+/// `cred log`: the newest requests for secrets.
+fn log(services: &Services<'_>, limit: u32, json: bool) -> Result<String, AppError> {
+    let entries = SecretLogQuery::new(services.secret_log).recent(limit)?;
+    if json {
+        views::json(&entries.iter().map(SecretUseView::from).collect::<Vec<_>>())
+    } else {
+        Ok(render::secret_log(&entries))
     }
 }
 
@@ -178,7 +188,11 @@ fn handover(services: &Services<'_>, to: &Path, names: &[String]) -> Result<Stri
         &gate,
     )
     .execute(&binary, names)?;
-    Ok(messages::handed_over(&outcome))
+    let release = names.is_empty() && outcome.failed.is_empty();
+    if release {
+        services.integrity.release()?;
+    }
+    Ok(messages::handed_over(&outcome, release))
 }
 
 /// `rustymem ssh`: runs one command on the credential's own host; returns its exit code.

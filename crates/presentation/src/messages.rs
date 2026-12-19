@@ -8,12 +8,14 @@ use rustymem_domain::{DomainError, Field, Reason};
 
 mod index;
 pub(crate) mod mcp;
+mod sealing;
 mod secrets;
 
 pub(crate) use index::{
     INDEX_ELLIPSIS, INDEX_FOOTER, INDEX_PINNED, INDEX_TOPICS, STORED_TEXT_NOTE, index_header,
     index_here, index_more, index_over_budget,
 };
+pub(crate) use sealing::{SEALED, log_chain, pinned, seal_line};
 pub use secrets::{
     AGENT_NOT_UTF8, AGENT_REFUSED, AGENT_UNIX_ONLY, APPROVAL_ALLOW, APPROVAL_DENY,
     APPROVAL_TERMINAL_HINT, APPROVAL_TITLE, APPROVAL_YES, approval_question, owner_reason,
@@ -338,7 +340,7 @@ fn field_name(field: Field) -> &'static str {
         Field::ResultLimit => "limit",
         Field::UnusedDays => "days",
         Field::SettingKey => {
-            "setting (autosave, autosave-threshold, autosave-limit, index-budget, backup-dir, backup-keep, reveal-confirm, mcp)"
+            "setting (autosave, autosave-threshold, autosave-limit, index-budget, backup-dir, backup-keep, reveal-confirm, mcp, exec, approval-window)"
         }
         Field::SettingValue => "setting value",
         Field::BackupFile => "backup file name",
@@ -347,6 +349,8 @@ fn field_name(field: Field) -> &'static str {
         Field::Passphrase => "passphrase",
         Field::SecretAction => "secret log action",
         Field::SecretOutcome => "secret log outcome",
+        Field::HostKeys => "ssh host keys (lines `TYPE BASE64` as ssh-keyscan prints them)",
+        Field::HttpRequest => "http request (method, path from `/`, header `Name: value`, auth)",
     }
 }
 
