@@ -238,7 +238,11 @@ mod tests {
             .with(SettingKey::ApprovalWindow, "5")
             .unwrap();
         // An absolute folder on every platform.
-        let elsewhere = if cfg!(windows) { r"C:\elsewhere" } else { "/elsewhere" };
+        let elsewhere = if cfg!(windows) {
+            r"C:\elsewhere"
+        } else {
+            "/elsewhere"
+        };
         let restored = Settings::default()
             .with(SettingKey::RevealConfirm, "off")
             .unwrap()
