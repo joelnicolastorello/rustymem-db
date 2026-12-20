@@ -5,10 +5,12 @@
     reason = "a failing step must stop the test loudly"
 )]
 
+mod common;
+
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
 use serde_json::Value;
 
@@ -38,9 +40,10 @@ impl Sandbox {
     /// Like `run`, with extra environment variables on the child. Approvals are refused without
     /// asking, so no test ever opens a dialog.
     fn run_env(&self, args: &[&str], stdin: Option<&str>, vars: &[(&str, &str)]) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_rustymem"))
+        let mut child = common::rustymem()
             .args(args)
             .env("RUSTYMEM_DB", self.path("memory.db"))
+            .env("RUSTYMEM_TEST_VAULT", self.path("vault"))
             .env("RUSTYMEM_APPROVAL", "none")
             .envs(vars.iter().copied())
             .stdin(Stdio::piped())
@@ -80,21 +83,26 @@ impl Sandbox {
     }
 }
 
-/// Appends one assistant tool call per shell command to a transcript.
+/// Appends one assistant tool call per shell command, each with its successful result.
 fn transcript(path: &Path, commands: &[&str]) {
     let mut file = fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
         .unwrap();
-    for command in commands {
-        let line = serde_json::json!({
+    for (index, command) in commands.iter().enumerate() {
+        let id = format!("call-{index}-{}", fs::metadata(path).unwrap().len());
+        let call = serde_json::json!({
             "type": "assistant",
             "message": {"content": [
-                {"type": "tool_use", "name": "Bash", "input": {"command": command}}
+                {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}}
             ]}
         });
-        writeln!(file, "{line}").unwrap();
+        let result = serde_json::json!({
+            "type": "user",
+            "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": "ok"}]}
+        });
+        writeln!(file, "{call}\n{result}").unwrap();
     }
 }
 
@@ -239,6 +247,30 @@ fn pinned_memories_always_show_and_topics_fit_the_budget() {
 }
 
 #[test]
+fn files_that_share_a_name_are_all_skipped_in_the_dry_run_and_the_import() {
+    let sandbox = Sandbox::new();
+    let source = sandbox.path("twins");
+    fs::create_dir(&source).unwrap();
+    for file in ["one.md", "two.md"] {
+        fs::write(source.join(file), "---\nname: twin\n---\n\nBody.\n").unwrap();
+    }
+    fs::write(source.join("alone.md"), "---\nname: alone\n---\n\nBody.\n").unwrap();
+    let source_arg = source.to_str().unwrap();
+    let dry = sandbox.ok(&["import", source_arg, "--dry-run"]);
+    assert!(
+        dry.contains("1 new, 0 replaced, 0 kept, 2 skipped"),
+        "{dry}"
+    );
+    assert!(dry.contains("one.md") && dry.contains("two.md"), "{dry}");
+    let done = sandbox.ok(&["import", source_arg]);
+    assert!(
+        done.starts_with("1 new, 0 replaced, 0 kept, 2 skipped"),
+        "{done}"
+    );
+    assert_ne!(sandbox.code(&["show", "twin"]), 0);
+}
+
+#[test]
 fn import_and_export_round_trip() {
     let sandbox = Sandbox::new();
     let source = sandbox.path("source");
@@ -367,9 +399,10 @@ fn hooks_never_fail_the_session() {
             .ok_with(&["hook", "session-start"], Some("not json"))
             .contains("rustymem memory")
     );
-    let broken = Command::new(env!("CARGO_BIN_EXE_rustymem"))
+    let broken = common::rustymem()
         .args(["hook", "session-start"])
         .env("RUSTYMEM_DB", sandbox.dir.path())
+        .env("RUSTYMEM_TEST_VAULT", sandbox.path("vault"))
         .stdin(Stdio::null())
         .output()
         .unwrap();
@@ -474,6 +507,10 @@ fn a_new_database_asks_before_secrets_and_an_upgraded_one_keeps_its_choice() {
     old.ok(&["list"]);
     old.sql(
         "DELETE FROM settings WHERE key = 'reveal-confirm';
+         DROP TRIGGER grants_go_with_deleted_credentials;
+         DROP TRIGGER grants_go_with_changed_credentials;
+         DROP TRIGGER grants_go_with_a_new_window;
+         DROP TRIGGER grants_go_with_a_changed_window;
          DROP VIEW credential_rows;
          ALTER TABLE credentials DROP COLUMN bound;
          ALTER TABLE credentials DROP COLUMN host_keys;
@@ -538,6 +575,7 @@ fn backups_copy_the_database_and_keep_the_newest_daily_ones() {
     );
     let daily = sandbox.path("daily");
     fs::create_dir(&daily).unwrap();
+    // Another database's backups in the shared folder: never pruned, never taken for ours.
     for file in ["memory-2000-01-01.db", "memory-2000-01-02.db", "notes.txt"] {
         fs::write(daily.join(file), "x").unwrap();
     }
@@ -545,23 +583,49 @@ fn backups_copy_the_database_and_keep_the_newest_daily_ones() {
     sandbox.ok(&["config", "set", "backup-dir", daily.to_str().unwrap()]);
     sandbox.ok(&["config", "set", "backup-keep", "2"]);
     sandbox.ok_with(&["hook", "session-start"], Some("{}"));
+    let own = own_backups(&daily);
+    let today = files_in(&own);
+    assert_eq!(today.len(), 1, "{today:?}");
+    // Two older copies of our own, then a new day: the oldest of ours goes.
+    fs::remove_file(own.join(&today[0])).unwrap();
+    for file in ["memory-2000-01-01.db", "memory-2000-01-02.db"] {
+        fs::write(own.join(file), "x").unwrap();
+    }
     sandbox.ok_with(&["hook", "session-start"], Some("{}"));
-    let mut files: Vec<String> = fs::read_dir(&daily)
+    sandbox.ok_with(&["hook", "session-start"], Some("{}"));
+    let kept = files_in(&own);
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    assert_eq!(kept[0], "memory-2000-01-02.db");
+    assert_eq!(kept[1], today[0]);
+    assert!(
+        sandbox
+            .ok(&["--db", own.join(&kept[1]).to_str().unwrap(), "show", "note"])
+            .contains("Kept")
+    );
+    let shared = files_in(&daily);
+    assert_eq!(shared.len(), 4, "{shared:?}");
+    assert!(sandbox.ok(&["doctor"]).contains("daily backups: 2 in"));
+}
+
+/// The names in a folder, sorted.
+fn files_in(dir: &Path) -> Vec<String> {
+    let mut files: Vec<String> = fs::read_dir(dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     files.sort();
-    assert_eq!(files.len(), 3, "{files:?}");
-    assert_eq!(files[0], "memory-2000-01-02.db");
-    assert!(files[1].starts_with("memory-20") && files[1] != files[0]);
-    assert_eq!(files[2], "notes.txt");
-    let today = daily.join(&files[1]);
-    assert!(
-        sandbox
-            .ok(&["--db", today.to_str().unwrap(), "show", "note"])
-            .contains("Kept")
-    );
-    assert!(sandbox.ok(&["doctor"]).contains("daily backups: 2 in"));
+    files
+}
+
+/// This database's own folder inside a backup folder, made by the first daily backup.
+fn own_backups(daily: &Path) -> PathBuf {
+    let mut own = fs::read_dir(daily)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir());
+    let folder = own.next().unwrap();
+    assert!(own.next().is_none());
+    folder
 }
 
 #[test]
@@ -616,6 +680,8 @@ fn the_index_lists_the_names_kept_for_the_folder() {
 #[test]
 fn show_counts_reads_and_list_unused_finds_the_forgotten() {
     let sandbox = Sandbox::new();
+    assert_eq!(sandbox.code(&["list", "-t", "work", "--pinned"]), 2);
+    assert_eq!(sandbox.code(&["list", "--pinned", "--archived"]), 2);
     for name in ["stale", "stalest", "fresh"] {
         sandbox.ok(&["add", name, "-t", "work", "-d", "A note"]);
     }
@@ -699,12 +765,21 @@ fn doctor_warns_about_a_full_index_and_an_old_or_missing_backup() {
         none.contains("warning: daily backups are on but none"),
         "{none}"
     );
+    // Another database's copy does not count as ours.
     fs::write(daily.join("memory-2000-01-01.db"), "x").unwrap();
+    assert!(sandbox.ok(&["doctor"]).contains("but none"));
+    sandbox.ok_with(&["hook", "session-start"], Some("{}"));
+    let own = own_backups(&daily);
+    for file in files_in(&own) {
+        fs::remove_file(own.join(file)).unwrap();
+    }
+    fs::write(own.join("memory-2000-01-01.db"), "x").unwrap();
     let old = sandbox.ok(&["doctor"]);
     assert!(
         old.contains("warning: the newest daily backup is memory-2000-01-01.db"),
         "{old}"
     );
+    fs::remove_file(own.join("memory-2000-01-01.db")).unwrap();
     sandbox.ok_with(&["hook", "session-start"], Some("{}"));
     let fresh = sandbox.ok(&["doctor"]);
     assert!(!fresh.contains("daily backup is"), "{fresh}");
@@ -754,6 +829,28 @@ fn a_migration_bundle_moves_the_database_to_a_fresh_install() {
             .ok(&["cred", "show", "rustymem-test-migrate-box"])
             .contains("work")
     );
+}
+
+#[test]
+fn a_bundle_never_brings_weaker_protections_than_the_new_install_has() {
+    let source = filled_sandbox();
+    source.sql(
+        "INSERT INTO settings (key, value) VALUES ('reveal-confirm', 'off'), ('index-budget', '5000')
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value;",
+    );
+    let bundle = source.path("move.bundle");
+    let file = bundle.to_str().unwrap();
+    source.ok_with(
+        &["migrate", "export", file, "--passphrase-stdin"],
+        Some(BUNDLE_PASSPHRASE),
+    );
+    let fresh = Sandbox::new();
+    let import = ["migrate", "import", file, "--passphrase-stdin"];
+    let text = fresh.ok_with(&import, Some(BUNDLE_PASSPHRASE));
+    assert!(text.contains("reveal-confirm"), "{text}");
+    let settings = fresh.ok(&["config"]);
+    assert!(settings.contains("reveal-confirm = on"), "{settings}");
+    assert!(settings.contains("index-budget = 5000"), "{settings}");
 }
 
 #[test]

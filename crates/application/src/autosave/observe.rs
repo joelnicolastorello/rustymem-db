@@ -41,27 +41,39 @@ impl<'a> ObserveTranscript<'a> {
         }
     }
 
-    /// Returns whether to remind, after saving the new session state.
+    /// Returns whether to remind, after saving the new session state. When another hook of the
+    /// same session saved first, reads again from its state; after a few tries it is a conflict,
+    /// which the hook reports on standard error while keeping its own output.
     pub fn execute(&self, input: &ObserveInput) -> Result<AutosaveDecision, AppError> {
         let session = SessionId::new(&input.session_id)?;
         let policy = self.settings.load()?.autosave;
-        let state = self.sessions.load(&session)?;
-        let delta = self
-            .transcripts
-            .read_since(&input.transcript, state.offset)?;
-        let mut progress = state.progress.record(delta.activity);
-        let decision = policy.decide(progress, input.moment);
-        if decision == AutosaveDecision::Remind {
-            progress = progress.reminded();
+        for _ in 0..SAVE_TRIES {
+            let state = self.sessions.load(&session)?;
+            let delta = self
+                .transcripts
+                .read_since(&input.transcript, state.offset)?;
+            let mut progress = state.progress.record(delta.activity);
+            let decision = policy.decide(progress, input.moment);
+            if decision == AutosaveDecision::Remind {
+                progress = progress.reminded();
+            }
+            let next = SessionState {
+                offset: delta.next_offset,
+                progress,
+            };
+            if self
+                .sessions
+                .save(&session, &state, &next, self.clock.now())?
+            {
+                return Ok(decision);
+            }
         }
-        let next = SessionState {
-            offset: delta.next_offset,
-            progress,
-        };
-        self.sessions.save(&session, &next, self.clock.now())?;
-        Ok(decision)
+        Err(AppError::Conflict)
     }
 }
+
+/// How many times a hook reads again after another hook of its session saved first.
+const SAVE_TRIES: u32 = 3;
 
 #[cfg(test)]
 mod tests {
@@ -76,15 +88,25 @@ mod tests {
     struct Fakes {
         state: RefCell<SessionState>,
         delta: TranscriptDelta,
+        busy: bool,
     }
 
     impl SessionRepository for Fakes {
         fn load(&self, _: &SessionId) -> Result<SessionState, AppError> {
             Ok(*self.state.borrow())
         }
-        fn save(&self, _: &SessionId, state: &SessionState, _: Timestamp) -> Result<(), AppError> {
-            *self.state.borrow_mut() = *state;
-            Ok(())
+        fn save(
+            &self,
+            _: &SessionId,
+            previous: &SessionState,
+            next: &SessionState,
+            _: Timestamp,
+        ) -> Result<bool, AppError> {
+            if self.busy || *self.state.borrow() != *previous {
+                return Ok(false);
+            }
+            *self.state.borrow_mut() = *next;
+            Ok(true)
         }
         fn prune(&self, _: Timestamp) -> Result<u64, AppError> {
             Ok(0)
@@ -117,6 +139,7 @@ mod tests {
             sum.with_call(ToolCall {
                 name: "Bash",
                 command: Some(command),
+                confirmed: true,
             })
         })
     }
@@ -137,6 +160,25 @@ mod tests {
     }
 
     #[test]
+    fn a_session_another_hook_keeps_saving_is_a_conflict_not_silence() {
+        let fakes = Fakes {
+            state: RefCell::new(SessionState::default()),
+            delta: TranscriptDelta {
+                activity: calls(&["make"]),
+                next_offset: 10,
+            },
+            busy: true,
+        };
+        let input = ObserveInput {
+            session_id: "s-1".to_owned(),
+            transcript: PathBuf::from("/tmp/t.jsonl"),
+            moment: Moment::PromptSubmitted,
+        };
+        let outcome = ObserveTranscript::new(&fakes, &fakes, &fakes, &fakes).execute(&input);
+        assert!(matches!(outcome, Err(AppError::Conflict)));
+    }
+
+    #[test]
     fn reminds_after_enough_calls_and_saves_the_offset() {
         let fakes = Fakes {
             state: RefCell::new(SessionState::default()),
@@ -144,6 +186,7 @@ mod tests {
                 activity: calls(&["make"; 30]),
                 next_offset: 900,
             },
+            busy: false,
         };
         assert_eq!(run(&fakes), AutosaveDecision::Remind);
         let saved = *fakes.state.borrow();
@@ -165,6 +208,7 @@ mod tests {
                 activity: calls(&["rustymem add x -t y -d z", "make"]),
                 next_offset: 10,
             },
+            busy: false,
         };
         assert_eq!(run(&fakes), AutosaveDecision::Continue);
     }
@@ -177,6 +221,7 @@ mod tests {
                 activity: calls(&["make"; 30]),
                 next_offset: 5,
             },
+            busy: false,
         };
         assert_eq!(
             run_at(&fakes, Moment::TurnEnded),
@@ -194,6 +239,7 @@ mod tests {
                 activity: calls(&["make"; 2]),
                 next_offset: 5,
             },
+            busy: false,
         };
         assert_eq!(
             run_at(&little(), Moment::PromptSubmitted),

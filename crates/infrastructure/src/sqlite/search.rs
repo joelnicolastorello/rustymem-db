@@ -1,7 +1,7 @@
 //! Full-text search with FTS5: every word must match, and if nothing does, any word may.
 
 use rusqlite::params;
-use rustymem_application::{AppError, SearchIndex, SearchQuery, SearchResults};
+use rustymem_application::{AppError, SearchIndex, SearchQuery, SearchResults, SearchScope};
 
 use super::{SqliteStore, rows, storage};
 
@@ -12,7 +12,7 @@ JOIN memory_rows AS r ON r.id = memory_search.rowid
 WHERE memory_search MATCH ?1
     AND r.archived = 0
     AND (?2 IS NULL OR r.topic = ?2)
-ORDER BY bm25(memory_search, 10.0, 4.0, 1.0)
+ORDER BY bm25(memory_search, 10.0, 4.0, 1.0), r.name
 LIMIT ?3";
 
 const CREDENTIALS: &str = r"
@@ -22,25 +22,21 @@ FROM credential_search
 JOIN credential_rows AS r ON r.id = credential_search.rowid
 WHERE credential_search MATCH ?1
     AND (?2 IS NULL OR r.topic = ?2)
-ORDER BY bm25(credential_search, 10.0, 4.0, 2.0, 1.0)
+ORDER BY bm25(credential_search, 10.0, 4.0, 2.0, 1.0), r.name
 LIMIT ?3";
 
-/// Builds an FTS5 expression of quoted prefix terms, so user text is never parsed as syntax.
-fn match_expression(terms: &[String], joiner: &str) -> Option<String> {
-    let quoted: Vec<String> = terms
+/// The terms that can match: those with a letter or digit, quoted as FTS5 prefix terms so user
+/// text is never parsed as syntax.
+fn quoted_terms(terms: &[String]) -> Vec<String> {
+    terms
         .iter()
         .filter(|term| term.chars().any(char::is_alphanumeric))
         .map(|term| format!("\"{}\"*", term.replace('"', "\"\"")))
-        .collect();
-    if quoted.is_empty() {
-        None
-    } else {
-        Some(quoted.join(joiner))
-    }
+        .collect()
 }
 
 impl SqliteStore {
-    // Runs both searches with one expression.
+    // Runs the searches of the scope with one expression.
     fn search_with(
         &self,
         expression: &str,
@@ -54,6 +50,12 @@ impl SqliteStore {
             .map_err(storage)?
             .collect::<Result<_, _>>()
             .map_err(storage)?;
+        if query.scope == SearchScope::MemoriesOnly {
+            return Ok(SearchResults {
+                memories,
+                credentials: Vec::new(),
+            });
+        }
         let mut statement = self
             .connection
             .prepare_cached(CREDENTIALS)
@@ -71,31 +73,126 @@ impl SqliteStore {
 }
 
 impl SearchIndex for SqliteStore {
+    // Every useful word first; only when that finds nothing and there are two or more useful
+    // words, any of them. Ties in rank are ordered by name.
     fn search(&self, query: &SearchQuery) -> Result<SearchResults, AppError> {
-        let terms = query.text.terms();
-        let Some(all_words) = match_expression(terms, " AND ") else {
+        let quoted = quoted_terms(query.text.terms());
+        if quoted.is_empty() {
             return Ok(SearchResults::default());
-        };
-        let results = self.search_with(&all_words, query)?;
-        let nothing = results.memories.is_empty() && results.credentials.is_empty();
-        match match_expression(terms, " OR ") {
-            Some(any_word) if nothing && terms.len() > 1 => self.search_with(&any_word, query),
-            _ => Ok(results),
         }
+        let results = self.search_with(&quoted.join(" AND "), query)?;
+        let nothing = results.memories.is_empty() && results.credentials.is_empty();
+        if nothing && quoted.len() > 1 {
+            return self.search_with(&quoted.join(" OR "), query);
+        }
+        Ok(results)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::match_expression;
+    use rustymem_application::{CredentialRepository, MemoryRepository, TopicRepository};
+    use rustymem_domain::{
+        Binding, Body, Credential, CredentialKind, CredentialName, Description, Memory, MemoryKind,
+        MemoryName, Pin, ResultLimit, SearchText, SecretState, Status, Timestamp, TopicName,
+    };
+
+    use super::*;
+
+    // A memory that says «café» and a credential whose note says «café azul».
+    fn mixed() -> SqliteStore {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let topic = TopicName::new("work").unwrap();
+        let at = Timestamp::from_unix_seconds(1);
+        store.ensure(&topic, at).unwrap();
+        for name in ["cafe-notes", "cafe-plan"] {
+            store
+                .insert(&Memory {
+                    name: MemoryName::new(name).unwrap(),
+                    topic: topic.clone(),
+                    kind: MemoryKind::Project,
+                    description: Description::new("Where the café is").unwrap(),
+                    body: Body::new("café").unwrap(),
+                    pin: Pin::Normal,
+                    status: Status::Active,
+                    created: at,
+                    updated: at,
+                })
+                .unwrap();
+        }
+        store
+            .upsert(&Credential {
+                name: CredentialName::new("cafe-wifi").unwrap(),
+                topic,
+                kind: CredentialKind::Other,
+                host: None,
+                port: None,
+                username: None,
+                note: Some(Description::new("café azul").unwrap()),
+                secret: SecretState::Absent,
+                binding: Binding::Open,
+                host_keys: None,
+                created: at,
+                updated: at,
+            })
+            .unwrap();
+        store
+    }
+
+    fn query(text: &str, limit: u32, scope: SearchScope) -> SearchQuery {
+        SearchQuery {
+            text: SearchText::new(text).unwrap(),
+            topic: None,
+            limit: ResultLimit::new(limit).unwrap(),
+            scope,
+        }
+    }
+
+    #[test]
+    fn memories_only_decide_their_own_fallback_to_any_word() {
+        let store = mixed();
+        let everything = store
+            .search(&query("café azul", 5, SearchScope::Everything))
+            .unwrap();
+        assert_eq!(
+            (everything.memories.len(), everything.credentials.len()),
+            (0, 1)
+        );
+        let memories = store
+            .search(&query("café azul", 5, SearchScope::MemoriesOnly))
+            .unwrap();
+        assert_eq!(
+            (memories.memories.len(), memories.credentials.len()),
+            (2, 0)
+        );
+    }
+
+    #[test]
+    fn the_limit_applies_to_memories_and_credentials_apart() {
+        let results = mixed()
+            .search(&query("ca", 1, SearchScope::Everything))
+            .unwrap();
+        assert_eq!((results.memories.len(), results.credentials.len()), (1, 1));
+        // Two memories with the same rank: the cut keeps the first by name, every time.
+        assert_eq!(results.memories[0].name.as_str(), "cafe-notes");
+    }
+
+    #[test]
+    fn one_useful_word_is_not_searched_again_with_or() {
+        let results = mixed()
+            .search(&query("zzz --", 5, SearchScope::Everything))
+            .unwrap();
+        assert!(results.memories.is_empty() && results.credentials.is_empty());
+        assert_eq!(quoted_terms(&["zzz".to_owned(), "--".to_owned()]).len(), 1);
+    }
 
     #[test]
     fn quotes_terms_and_drops_punctuation_only_words() {
         let terms = ["ssh".to_owned(), "a\"b".to_owned(), "--".to_owned()];
         assert_eq!(
-            match_expression(&terms, " AND ").unwrap(),
+            quoted_terms(&terms).join(" AND "),
             "\"ssh\"* AND \"a\"\"b\"*"
         );
-        assert_eq!(match_expression(&["--".to_owned()], " AND "), None);
+        assert_eq!(quoted_terms(&["--".to_owned()]), [] as [String; 0]);
     }
 }

@@ -39,7 +39,7 @@ pub enum Command {
         words: Vec<String>,
         #[arg(short, long)]
         topic: Option<String>,
-        /// Most results, 1 to 50 (default 5).
+        /// Most memories and, apart, most credentials, 1 to 50 each (default 5).
         #[arg(short = 'n', long)]
         limit: Option<u32>,
     },
@@ -48,15 +48,17 @@ pub enum Command {
         #[arg(required = true)]
         names: Vec<String>,
     },
-    /// List active memories, optionally of one topic, pinned, archived or unused.
+    /// List active memories, or only one topic, the pinned, the archived or the unused ones
+    /// (one filter at a time).
     List {
-        #[arg(short, long, conflicts_with = "unused")]
+        #[arg(short, long, conflicts_with_all = ["unused", "pinned", "archived"])]
         topic: Option<String>,
-        #[arg(long, conflicts_with = "unused")]
+        #[arg(long, conflicts_with_all = ["unused", "archived"])]
         pinned: bool,
         #[arg(long, conflicts_with = "unused")]
         archived: bool,
-        /// Only active, unpinned memories nobody read or updated for a while, oldest first.
+        /// Only active, unpinned memories not read for a while (a memory never read: not
+        /// updated), oldest first; an update after the last read does not count (decision 0012).
         #[arg(long)]
         unused: bool,
         /// With --unused: days without a read, 1 to 3650 (default 60).

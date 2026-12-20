@@ -164,6 +164,22 @@ impl Settings {
         Ok(changed)
     }
 
+    /// These settings, restored from elsewhere, with every protection of `local` kept: approvals
+    /// stay on if either has them on, `cred exec` stays off if either has it off, the shorter
+    /// approval window wins, and the backup folder is always the local one (a folder named on
+    /// another machine is not trusted here).
+    #[must_use]
+    pub fn keeping_protections(&self, local: &Self) -> Self {
+        let mut kept = self.clone();
+        if local.reveal_confirm == RevealConfirm::On {
+            kept.reveal_confirm = RevealConfirm::On;
+        }
+        kept.exec = self.exec && local.exec;
+        kept.approval_window = self.approval_window.min(local.approval_window);
+        kept.backup.dir = local.backup.dir.clone();
+        kept
+    }
+
     /// The text form of one setting.
     #[must_use]
     pub fn value_of(&self, key: SettingKey) -> String {
@@ -212,6 +228,33 @@ mod tests {
                 .is_err()
         );
         assert!(SettingKey::parse("colour").is_err());
+    }
+
+    #[test]
+    fn restored_settings_never_weaken_the_local_protections() {
+        let local = Settings::default()
+            .with(SettingKey::Exec, "off")
+            .unwrap()
+            .with(SettingKey::ApprovalWindow, "5")
+            .unwrap();
+        let restored = Settings::default()
+            .with(SettingKey::RevealConfirm, "off")
+            .unwrap()
+            .with(SettingKey::ApprovalWindow, "60")
+            .unwrap()
+            .with(SettingKey::BackupDir, "/elsewhere")
+            .unwrap()
+            .with(SettingKey::IndexBudget, "5000")
+            .unwrap();
+        let kept = restored.keeping_protections(&local);
+        assert_eq!(kept.reveal_confirm, RevealConfirm::On);
+        assert!(!kept.exec);
+        assert_eq!(kept.approval_window.minutes(), 5);
+        assert_eq!(kept.backup.dir, local.backup.dir);
+        assert_eq!(kept.index_budget.get(), 5000);
+        // A stricter bundle keeps its strictness.
+        let strict = Settings::default().with(SettingKey::Exec, "off").unwrap();
+        assert!(!strict.keeping_protections(&Settings::default()).exec);
     }
 
     #[test]

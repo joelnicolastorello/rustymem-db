@@ -7,11 +7,11 @@ use std::io::IsTerminal;
 
 use rustymem_application::{
     AppError, BindCredential, ChangeSetting, CredentialQueries, DescribeTopic, ExecInput,
-    ExecWithSecret, HandOverSecrets, IndexQueries, RemoveCredential, RevealSecret, SaveCredential,
-    SaveCredentialInput, Screen, SecretLogQuery, SettingsQuery, SshInput, SshWithSecret,
-    TopicQueries,
+    ExecWithSecret, HandOverSecrets, HandoverPorts, IndexQueries, ReceiveSecret, RemoveCredential,
+    RevealSecret, SaveCredential, SaveCredentialInput, Screen, SecretLogQuery, SettingsQuery,
+    SshInput, SshWithSecret, TopicQueries, handover_receipt,
 };
-use rustymem_domain::{Binding, SettingKey};
+use rustymem_domain::{Binding, CredentialName, Field, SECRET_MAX_BYTES, SettingKey};
 
 use super::{Services, secret_input};
 use crate::cli::{ConfigAction, CredAction, CredArgs, TopicAction};
@@ -64,31 +64,36 @@ pub(super) fn topics(
         }
         Some(TopicAction::Set { name, description }) => {
             DescribeTopic::new(services.topics, services.clock).execute(name, description)?;
-            Ok(messages::saved("topic saved", name))
+            Ok(messages::saved(messages::Done::TopicSaved, name))
         }
     }
 }
 
-/// `cred`: credential metadata and keychain secrets.
+/// `cred show --reveal`: the secret, printed only to a terminal after the gate.
+fn reveal(services: &Services<'_>, name: &str) -> Result<String, AppError> {
+    let gate = services.gate();
+    let screen = if std::io::stdout().is_terminal() && std::io::stdin().is_terminal() {
+        Screen::Terminal
+    } else {
+        Screen::Captured
+    };
+    let secret =
+        RevealSecret::new(services.credentials, services.secrets, &gate).execute(name, screen)?;
+    Ok(format!("{}\n", secret.expose()))
+}
+
+/// `cred`: credential metadata and keychain secrets; `via_agent` marks a sandboxed assistant's
+/// command, whose changes of where a secret goes need the owner.
 pub(super) fn credentials(
     services: &Services<'_>,
     action: &CredAction,
     json: bool,
+    via_agent: bool,
 ) -> Result<String, AppError> {
     let queries = CredentialQueries::new(services.credentials);
     match action {
-        CredAction::Add(args) => save_credential(services, args),
-        CredAction::Show { name, reveal: true } => {
-            let gate = services.gate();
-            let screen = if std::io::stdout().is_terminal() && std::io::stdin().is_terminal() {
-                Screen::Terminal
-            } else {
-                Screen::Captured
-            };
-            let secret = RevealSecret::new(services.credentials, services.secrets, &gate)
-                .execute(name, screen)?;
-            Ok(format!("{}\n", secret.expose()))
-        }
+        CredAction::Add(args) => save_credential(services, args, via_agent),
+        CredAction::Show { name, reveal: true } => reveal(services, name),
         CredAction::Show {
             name,
             reveal: false,
@@ -117,14 +122,26 @@ pub(super) fn credentials(
         } => super::guarded::pin(services, name, *keys_stdin, *clear),
         CredAction::Seal => super::guarded::seal(services),
         CredAction::Log { limit, .. } => log(services, *limit, json),
-        CredAction::Bind { name, state } => bind(services, name, state),
+        CredAction::Bind { name, state } => bind(services, name, state, via_agent),
         CredAction::Handover { to, names } => handover(services, to, names),
+        CredAction::Receive { name } => receive(services, name),
         CredAction::Rm { name } => {
             RemoveCredential::new(services.credentials, services.secrets, services.work)
                 .execute(name)?;
-            Ok(messages::saved("credential removed", name))
+            Ok(messages::saved(messages::Done::CredentialRemoved, name))
         }
     }
+}
+
+/// `cred receive`: standard input, byte for byte, into the keychain, then the receipt line.
+fn receive(services: &Services<'_>, name: &str) -> Result<String, AppError> {
+    let limit = u64::try_from(SECRET_MAX_BYTES).unwrap_or(u64::MAX);
+    let bytes = super::read_limited(std::io::stdin().lock(), limit, Field::Secret)?;
+    let secret = String::from_utf8(bytes).map_err(|_| AppError::Files {
+        detail: "standard input is not UTF-8".to_owned(),
+    })?;
+    let kept = ReceiveSecret::new(services.secrets).execute(name, &secret)?;
+    Ok(handover_receipt(&CredentialName::new(name)?, kept))
 }
 
 /// `cred log`: the newest requests for secrets.
@@ -162,8 +179,13 @@ pub(super) fn exec(
     .execute(&input)
 }
 
-/// `cred bind NAME on|off`: binding is free, unbinding asks the owner.
-fn bind(services: &Services<'_>, name: &str, state: &str) -> Result<String, AppError> {
+/// `cred bind NAME on|off`: binding is free for the owner, unbinding asks the owner.
+fn bind(
+    services: &Services<'_>,
+    name: &str,
+    state: &str,
+    via_agent: bool,
+) -> Result<String, AppError> {
     let binding = if state == "on" {
         Binding::Bound
     } else {
@@ -171,28 +193,27 @@ fn bind(services: &Services<'_>, name: &str, state: &str) -> Result<String, AppE
     };
     let gate = services.gate();
     let credential =
-        BindCredential::new(services.credentials, &gate, services.clock).execute(name, binding)?;
+        BindCredential::new(services.credentials, &gate, services.clock, services.work)
+            .execute(name, binding, via_agent)?;
     Ok(messages::binding_changed(&credential))
 }
 
-/// `cred handover`: gives every stored secret to the new build at `to`.
+/// `cred handover`: gives every stored secret to the new build at `to`; the use case decides
+/// whether the seal goes with them.
 fn handover(services: &Services<'_>, to: &Path, names: &[String]) -> Result<String, AppError> {
     let binary = std::fs::canonicalize(to).map_err(|error| AppError::Files {
         detail: format!("{}: {error}", to.display()),
     })?;
     let gate = services.gate();
-    let outcome = HandOverSecrets::new(
-        services.credentials,
-        services.secrets,
-        services.receiver,
-        &gate,
-    )
-    .execute(&binary, names)?;
-    let release = names.is_empty() && outcome.failed.is_empty();
-    if release {
-        services.integrity.release()?;
-    }
-    Ok(messages::handed_over(&outcome, release))
+    let ports = HandoverPorts {
+        credentials: services.credentials,
+        secrets: services.secrets,
+        hold: services.hold_secrets,
+        receiver: services.receiver,
+        integrity: services.integrity,
+    };
+    let outcome = HandOverSecrets::new(ports, &gate).execute(&binary, names)?;
+    Ok(messages::handed_over(&outcome))
 }
 
 /// `rustymem ssh`: runs one command on the credential's own host; returns its exit code.
@@ -212,7 +233,11 @@ pub(super) fn ssh(
 }
 
 /// `cred add`: the secret, if any, comes only from standard input or a prompt without echo.
-fn save_credential(services: &Services<'_>, args: &CredArgs) -> Result<String, AppError> {
+fn save_credential(
+    services: &Services<'_>,
+    args: &CredArgs,
+    via_agent: bool,
+) -> Result<String, AppError> {
     let secret = if args.secret_stdin {
         Some(secret_input(&args.name)?)
     } else {
@@ -228,7 +253,9 @@ fn save_credential(services: &Services<'_>, args: &CredArgs) -> Result<String, A
         note: args.note.clone(),
         secret,
         bound: args.bound,
+        from_agent: via_agent,
     };
+    let gate = services.gate();
     let credential = SaveCredential::new(
         services.credentials,
         services.topics,
@@ -236,9 +263,10 @@ fn save_credential(services: &Services<'_>, args: &CredArgs) -> Result<String, A
         services.work,
         services.clock,
     )
+    .guarded(&gate)
     .execute(&input)?;
     Ok(messages::saved(
-        "credential saved",
+        messages::Done::CredentialSaved,
         credential.name.as_str(),
     ))
 }
@@ -271,8 +299,8 @@ pub(super) fn config(
         }
         Some(ConfigAction::Set { key, value }) => {
             let gate = services.gate();
-            ChangeSetting::new(services.settings, &gate).execute(key, value)?;
-            Ok(messages::saved("setting saved", key))
+            ChangeSetting::new(services.settings, &gate, services.work).execute(key, value)?;
+            Ok(messages::saved(messages::Done::SettingSaved, key))
         }
     }
 }

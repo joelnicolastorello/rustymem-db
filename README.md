@@ -221,7 +221,10 @@ never in the database, logs, exports, backups or the MCP server.
 ### Who approves
 
 - **Every use can ask you first** (`reveal-confirm`, on by default from 0.5.0; an installation
-  made before keeps the `off` it had). The question names the whole command.
+  made before keeps the `off` it had). The question names the command (up to 200 characters,
+  each argument quoted when it holds a space, and marked when cut), what an assistant's change
+  to a credential does (old and new host, port, user or kind, a new secret, a binding), and,
+  with `approval-window`, for how many minutes the answer will also cover the same use.
 - **On macOS you answer with Touch ID**, or your login password when there is no finger. The
   system draws that prompt, so no program can click or type the answer, and someone else at your
   computer cannot pass it. Without a window session (over SSH into the Mac) the request is
@@ -255,7 +258,7 @@ These measures stop an assistant that is tricked or careless and a person at you
 They are not a sandbox. A program running as you can still:
 
 - tell an allowed program to leak a secret in a changed form (psql's `\!`, a server that echoes
-  headers): the mask catches the secret only as it is;
+  headers): the mask catches the secret only as it is, and never one of one to three bytes;
 - edit the database: without the seal nothing notices; with it the change shows and approvals
   tighten, but deleting the seal key and every sealed row together leaves a database that looks
   never sealed, and only `doctor` says "not sealed";
@@ -288,7 +291,9 @@ The strongest setup needs no root: run the assistant in its sandbox without acce
 database, and let `rustymem agent`, running as you outside the sandbox, answer it over a Unix
 socket only you can open (macOS and Linux). The sandboxed `rustymem` sends each command there.
 Through the agent the assistant gets memory commands, credential metadata, `cred bind`,
-`cred pin`, and `rustymem ssh` and `rustymem http` with **bound** credentials only; `cred exec`, `cred rm`, `migrate`, `export`,
+`cred pin`, and `rustymem ssh` and `rustymem http` with **bound** credentials only. Changing
+the host, port, user or kind of a credential that has a secret, giving it a new secret or
+binding it asks you (`manage`), so the assistant cannot choose where a secret goes; `cred exec`, `cred rm`, `migrate`, `export`,
 `import`, `backup`, `config set` and `--db` are refused. Approvals still ask you (Touch ID on
 macOS).
 
@@ -356,8 +361,9 @@ same binary and database:
 
 - Four tools, `find`, `show`, `add` and `append`, and the session index as the resource
   `rustymem://index`. The tool list a client keeps in context is 891 bytes (~223 tokens).
-- Memories only: the server has no access to credentials or secrets, by construction. Use
-  `cred exec` from a terminal for those.
+- Memories only: the server has no access to credentials or secrets, by construction; its index
+  lists only topics with memories and no credential counts. Use `cred exec` from a terminal for
+  those.
 - Register it in the client as the command `rustymem` with the argument `mcp`; for Codex, in
   `~/.codex/config.toml`:
 
@@ -392,7 +398,7 @@ notes.
 | `index [--here PATH]` | The session index; `--here` adds the names kept for the topic that matches a folder. |
 | `find <words> [-t topic] [-n count]` | One line per hit, memories and credentials, after a line that marks stored text as data. |
 | `show <name>...` | Whole memories, after the same line; each one counts as a read. |
-| `list [--pinned \| --archived \| -t topic \| --unused [--days N]]` | One line per memory; `--unused` lists unpinned memories not read or updated for N days (1..3650, default 60), oldest first. |
+| `list [--pinned \| --archived \| -t topic \| --unused [--days N]]` | One line per memory; one filter at a time. `--unused` lists unpinned memories not read for N days (1..3650, default 60), or never read and not updated for N days, oldest first; an update after the last read does not count as use (decision 0012). |
 | `add <name> -t topic -k kind -d line [-b body \| -b -] [--pin] [--replace]` | New memory; `-b -` reads standard input. |
 | `append <name> <text \| ->` | Adds a paragraph without rewriting the body. |
 | `edit <name> [-d] [-b] [-t] [-k] [--pin \| --unpin]` | Changes fields. |
@@ -400,7 +406,7 @@ notes.
 | `topics [show <topic> \| set <topic> <description>]` | Topics. |
 | `cred add\|show\|list\|rm` | Credentials; `--secret-stdin` stores (piped, or typed without echo at a terminal), `show --reveal` prints only the secret, only to a terminal and after your approval. |
 | `cred log [-n N]` | The newest requests for secrets (1..50, default 20); never a secret. |
-| `cred exec <name> [--env VAR \| --stdin] -- <program> [args]` | Runs a program with the secret in `VAR` (default `RUSTYMEM_SECRET`) or, with `--stdin`, on its standard input; no shell, nothing on the command line, and the secret hidden as `********` in its output. Refuses shells, interpreters, wrappers and environment printers. Exits with the program's code. Other processes of your user can read a running program's environment. |
+| `cred exec <name> [--env VAR \| --stdin] -- <program> [args]` | Runs a program with the secret in `VAR` (default `RUSTYMEM_SECRET`) or, with `--stdin`, on its standard input; no shell, nothing on the command line, and the secret hidden as `********` in its output (a secret of one to three bytes is not hidden: too many ordinary words would match). Refuses shells, interpreters, wrappers and environment printers. Exits with the program's code. Other processes of your user can read a running program's environment. |
 | `cred bind <name> on\|off` | `on` keeps the secret to the stored host: only `rustymem ssh` uses it and its host, port, user and kind stay as they are; `off` always asks you. `cred add --bound` binds while saving. |
 | `ssh <name> -- <command> [args]` | Runs one command on the credential's own host over ssh with its password, through a command line rustymem builds; you choose only the remote command. Exits with the command's code. |
 | `cred pin <name> [--keys-stdin \| --clear]` | Pins the host's ssh keys (read with ssh-keyscan, or given), prints their fingerprints; `rustymem ssh` then accepts no other. Changing pins asks you. |
@@ -411,11 +417,11 @@ notes.
 | `import <dir> [--map file] [--dry-run] [--replace]`, `export <dir>` | Markdown in and out; exports never contain secrets and go into a new or empty folder. |
 | `backup <file>` | A consistent copy of the database in a new file. |
 | `migrate export <file>`, `migrate import <file> [--replace]` | The whole installation (database and keychain secrets) in one file sealed with a passphrase; see Moving to a new machine. |
-| `doctor` | Database, schema, a real keychain round trip (store, read, delete), on macOS the signature of the binary (team or ad-hoc), the seal and the log chain, index size and backups; warns when the index uses 90 % of its budget, when memories are over 6,000 bytes (read whole, so worth splitting) or when the newest daily backup is over two days old. |
+| `doctor` | Database, schema, a real keychain round trip (store, read, delete, in a keychain service of its own, never a credential's), on macOS the signature of the binary (team or ad-hoc), the seal and the log chain, index size and backups; warns when the index uses 90 % of its budget, when memories are over 6,000 bytes (read whole, so worth splitting) or when the newest daily backup is over two days old. |
 
 Global options: `--db <path>` (or `RUSTYMEM_DB`) and `--json`. Kinds: `user`, `feedback`,
 `project`, `reference`. Exit codes: 0 ok, 1 failure, 2 usage, 3 not found, 4 already exists,
-5 invalid input or an unusable migration bundle, 6 a secret not handed out (refused, not approved, not a terminal or a refused program). Hooks always exit 0 so a broken database never blocks a session; the session
+5 invalid input or an unusable migration bundle, 6 a secret not handed out (refused, not approved, not a terminal or a refused program), 7 `cred handover` left secrets with the old build (it names them). A change made while another command changed the same credential or settings fails with exit code 1 and asks you to run it again. Hooks always exit 0 so a broken database never blocks a session; the session
 start hook says so in its output instead.
 
 ## Moving from auto memory
@@ -451,8 +457,10 @@ start hook says so in its output instead.
   hash: no other program reads the secrets without a prompt, but a new version must take them
   over. `install.sh` and `install-local-macos.sh` do it before replacing the binary: the
   installed one hands every secret to the new one (`cred handover`, one Touch ID approval; from
-  0.6 and older, `rekey-keychain-macos.sh` moves them without asking). If a move stops, nothing
-  is replaced; run the command it prints, it goes on where it stopped. From 0.8.0 a second
+  0.6 and older, `rekey-keychain-macos.sh` moves them without asking). The old build keeps a
+  copy of each secret until the new one holds it, and `cred handover` exits 7 naming what it
+  left. If a move stops, nothing is replaced; run the command it prints, it goes on where it
+  stopped. From 0.8.0 a second
   approval follows, for `cred seal` with the new build.
 - Seen once, on 2026-12-19: macOS refused the installed 0.7.0 build the deletion of its own items
   ("Invalid attempt to change the owner of this item") although it read them, so the handover to
@@ -473,8 +481,11 @@ start hook says so in its output instead.
 - `rustymem backup <file>` writes a consistent copy of the database (`VACUUM INTO`) to a new
   file, readable only by you.
 - `rustymem config set backup-dir <absolute folder>` turns on one automatic copy per day, taken at
-  session start: `memory-YYYY-MM-DD.db`, dated in UTC. The newest `backup-keep` copies stay
-  (30 by default); other files in the folder are never touched. `doctor` shows how many there are
+  session start: `<folder>/db-<id>/memory-YYYY-MM-DD.db`, dated in UTC, where `db-<id>` is
+  derived from the database's full path, so two databases sharing a folder never prune each
+  other's copies. The newest `backup-keep` copies of that database stay (30 by default); other
+  files, including copies made by versions before this one directly in the folder, are never
+  touched. `doctor` shows how many there are
   and the latest, and a failed backup is reported in the session index.
 - To restore, quit the sessions that use memory and copy a backup over `memory.db`.
 
@@ -484,10 +495,19 @@ start hook says so in its output instead.
   keychain secret. The secrets are encrypted with a passphrase (12 to 1024 characters; Argon2id
   and XChaCha20-Poly1305). If you lose the passphrase you lose the file: nothing can open it.
   The passphrase is typed without echo (twice) or read from standard input with
-  `--passphrase-stdin`; it is never an argument.
-- `rustymem migrate import <file>` restores it on the new install, which must be empty. With
+  `--passphrase-stdin`; it is never an argument. A credential whose secret is missing from the
+  keychain stops the export, and so does any change committed to the database while it runs.
+- `rustymem migrate import <file>` restores it on the new install, which must be empty (no
+  memories, credentials, described topics or changed settings). The bundle's database is
+  migrated and checked on a copy first (schema, columns, foreign keys, rows, both search
+  indexes, and that its stored secrets are exactly the bundle's); a file that is not a rustymem
+  database is refused before anything changes. The rows are then replaced in one transaction
+  with the keychain writes, and a failed restore gives the keychain back what it held. With
   `--replace` a database that already holds data is replaced, after a copy of it is saved next to
-  it as `memory-before-import-<unix seconds>.db`.
+  it as `memory-before-import-<unix seconds>.db`; a write to it after that copy stops the import.
+  The import never weakens a protection of this installation: `reveal-confirm`, `exec` and a
+  shorter `approval-window` keep their local value, and so does `backup-dir`; the result lists
+  them.
 - A wrong passphrase and a damaged file give the same message (exit code 5) and change nothing.
 - On macOS this also moves the secrets to a new build: export with the old binary, import with the
   new one. Keep the bundle as private as the keychain and delete it when done.

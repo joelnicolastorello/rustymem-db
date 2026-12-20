@@ -14,9 +14,16 @@
    `presentation::run` as `&dyn` ports.
 2. A command parses its arguments into a use case input; the use case validates them into domain
    types and calls the ports.
-3. Every write reads and writes inside one `UnitOfWork` transaction (`BEGIN IMMEDIATE`), so two
-   sessions never lose each other's change. Credential secrets go to the keychain last, so a
-   keychain failure rolls the database back.
+3. Writes to the database read and write inside one `UnitOfWork` transaction (`BEGIN IMMEDIATE`),
+   so two sessions never lose each other's change. Exceptions: the hook bookkeeping saves only
+   if the session row is still the one it read (a late hook reads again), and a change that asks
+   the owner first (`cred bind`, `cred pin`, `config set`, an assistant's `cred add`) decides
+   outside the transaction, then re-reads inside it and fails with a conflict if the credential
+   or settings changed meanwhile. The keychain is not part of the transaction: a secret is
+   written last and, when the commit fails, the previous value is put back (or the new one
+   deleted); `cred rm` deletes a secret only when the row says one is stored, and puts it back
+   if the commit fails. Credentials, settings and restores go through `SealKeeper`, which writes
+   the new seal in the same transaction (decision 0026).
 4. `cred exec` uses the `ProgramRunner` port: the use case validates the variable name, reveals the
    secret and hands both to the adapter, which starts the program without a shell. `doctor` runs
    the keychain round trip through `SecretVault` and asks `SignatureInspector` about the binary.
@@ -26,12 +33,14 @@
    (`infrastructure/src/programs/ssh.rs`) builds the fixed ssh command line (decision 0022). A
    bound credential (`Binding::Bound`) is refused by `cred exec`, and `cred bind NAME off` passes
    the gate as the action `unbind`.
-5. `migrate export` reads each stored secret through `SecretVault`, takes `DatabaseBackup::snapshot`
-   (a copy through `VACUUM INTO` read back from a temporary folder) and hands both to the
-   `MigrationArchive` port, which seals them with the passphrase. `migrate import` opens the bundle
-   first, copies the current database to the safety file on `--replace`, calls
-   `DatabaseBackup::restore` (integrity and schema checks, SQLite backup API, migrations) and then
-   stores every secret.
+5. `migrate export` reads each stored secret through `SecretVault` (a missing one fails the export),
+   takes `DatabaseBackup::snapshot` and checks that the set of stored secrets did not change
+   meanwhile, then hands both to the `MigrationArchive` port, which seals them with the
+   passphrase. `migrate import` opens the bundle, copies the current database to the safety file
+   on `--replace`, stores every secret with a journal of what the keychain held, and calls
+   `DatabaseBackup::restore`, which migrates and checks a staged copy (integrity, the same tables
+   and views as a new database, foreign keys, FTS) before it replaces anything; a failed restore
+   gives the keychain back what it held.
 6. Every secret that leaves the keychain (`cred show --reveal`, `cred exec`, `migrate export`)
    and the change that turns approvals off pass `SecretGate`. It reads `reveal-confirm` (on by
    default, decision 0016) and asks the `Approver` port when it is on or the action always asks
@@ -50,11 +59,13 @@
 
 Schema migrations run by `PRAGMA user_version`. Tables are `STRICT` with `CHECK` constraints;
 FTS5 external-content tables are kept in step by triggers. WAL mode, foreign keys on, 5 s busy
-timeout. Schema 2 added the read count and last read moment of memories; schema 3 added `secret_uses`, the log of requests for secrets (newest 1000 kept); schema 4 stores an explicit `reveal-confirm off` in a database made by an older version, and a new database skips that migration (decision 0016). The file is created with mode 0600 on Unix. Backups use `VACUUM INTO` a hidden
-temporary file, restricted to the user and then renamed, so a copy cut short never takes the
-final name. `restore` writes the image into a private temporary file, checks it read-only
-(`integrity_check`, a schema version this build supports) and copies it over the database file
-through a second connection, then makes the open connection reload its schema and migrates it.
+timeout. Schema 2 added the read count and last read moment of memories; schema 3 added `secret_uses`, the log of requests for secrets (newest 1000 kept); schema 4 stores an explicit `reveal-confirm off` in a database made by an older version, and a new database skips that migration (decision 0016); schema 8 drops remembered approvals when their credential is deleted or changed or the approval window changes (decision 0026). All pending migrations run in one transaction taken before the version is read again, so a creation cut short starts over and two openings never migrate from the same state; a version newer than the build supports is refused before anything is written. The file is created with mode 0600 on Unix. Backups use `VACUUM INTO` a file in a private
+temporary folder next to the target, published with a hard link that fails when the name is
+taken, so a copy cut short never takes the final name and two copies never share it. `restore`
+writes the image into a private temporary file, checks it (`integrity_check`, a schema version
+this build supports), migrates that copy and compares its tables, views and triggers with a new
+database's, checks foreign keys and the FTS indexes, drops remembered approvals and the image's
+seal, and only then copies it over the database file through the SQLite backup API.
 
 ## Hooks
 

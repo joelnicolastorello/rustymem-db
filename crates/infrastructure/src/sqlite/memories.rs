@@ -65,6 +65,12 @@ JOIN topics AS t ON t.id = m.topic_id
 WHERE m.archived = 0 AND m.pinned = 0 AND coalesce(m.last_read_at, m.updated_at) < ?1
 ORDER BY coalesce(m.last_read_at, m.updated_at), m.name";
 
+const LONGER_THAN: &str = r"
+SELECT name, length(CAST(body AS BLOB))
+FROM memories
+WHERE archived = 0 AND length(CAST(body AS BLOB)) > ?1
+ORDER BY 2 DESC, name";
+
 const RECORD_READ: &str = r"
 UPDATE memories
 SET read_count = read_count + 1, last_read_at = ?2
@@ -182,17 +188,34 @@ impl MemoryRepository for SqliteStore {
         }
     }
 
-    fn record_reads(&self, names: &[MemoryName], at: Timestamp) -> Result<(), AppError> {
+    fn record_reads(&self, names: &[MemoryName], at: Timestamp) -> Result<usize, AppError> {
         let mut statement = self
             .connection
             .prepare_cached(RECORD_READ)
             .map_err(storage)?;
+        let mut counted = 0;
         for name in names {
-            statement
+            counted += statement
                 .execute(params![name.as_str(), at.unix_seconds()])
                 .map_err(storage)?;
         }
-        Ok(())
+        Ok(counted)
+    }
+
+    fn longer_than(&self, bytes: usize) -> Result<Vec<(MemoryName, usize)>, AppError> {
+        let limit = i64::try_from(bytes).unwrap_or(i64::MAX);
+        let mut statement = self.connection.prepare(LONGER_THAN).map_err(storage)?;
+        let rows = statement
+            .query_map([limit], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(storage)?;
+        rows.map(|row| {
+            let (name, length) = row.map_err(storage)?;
+            let name = MemoryName::new(&name).map_err(|_| super::corrupt("memory name"))?;
+            Ok((name, usize::try_from(length).unwrap_or(usize::MAX)))
+        })
+        .collect()
     }
 
     fn all(&self) -> Result<Vec<Memory>, AppError> {
@@ -247,6 +270,25 @@ mod tests {
     }
 
     #[test]
+    fn long_memories_are_measured_in_bytes_and_only_when_active() {
+        let mut wide = memory("wide", Pin::Normal, 1);
+        wide.body = Body::new(&"\u{e9}".repeat(6)).unwrap();
+        let mut asleep = memory("asleep", Pin::Normal, 1);
+        asleep.body = Body::new(&"x".repeat(20)).unwrap();
+        asleep.status = Status::Archived;
+        let store = store_with(&[wide, asleep, memory("short", Pin::Normal, 1)]);
+        let long = store.longer_than(10).unwrap();
+        assert_eq!(long, [(MemoryName::new("wide").unwrap(), 12)]);
+        let missing = [MemoryName::new("ghost").unwrap()];
+        assert_eq!(
+            store
+                .record_reads(&missing, Timestamp::from_unix_seconds(1))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
     fn reads_are_counted_and_unused_looks_at_the_last_read_or_update() {
         let store = store_with(&[
             memory("old", Pin::Normal, 10),
@@ -276,6 +318,22 @@ mod tests {
         let before = Timestamp::from_unix_seconds(150 * DAY);
         let unused = store.summaries(&MemoryFilter::Unused { before }).unwrap();
         assert_eq!(names(&unused), ["older", "old", "read-lately"]);
+    }
+
+    #[test]
+    fn an_update_after_the_last_read_does_not_count_as_use() {
+        let store = store_with(&[memory("edited", Pin::Normal, 100)]);
+        let name = [MemoryName::new("edited").unwrap()];
+        store
+            .record_reads(&name, Timestamp::from_unix_seconds(2 * DAY))
+            .unwrap();
+        let before = Timestamp::from_unix_seconds(50 * DAY);
+        let unused = store.summaries(&MemoryFilter::Unused { before }).unwrap();
+        assert_eq!(
+            names(&unused),
+            ["edited"],
+            "decision 0012: the last read decides"
+        );
     }
 
     #[test]

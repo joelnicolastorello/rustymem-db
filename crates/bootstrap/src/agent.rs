@@ -13,7 +13,9 @@ use rustymem_infrastructure::{
     default_database_path, forward_to_agent,
 };
 #[cfg(unix)]
-use rustymem_presentation::{AGENT_NOT_UTF8, AGENT_REFUSED, NO_HOME, fail_startup};
+use rustymem_presentation::{
+    AGENT_NOT_UTF8, AGENT_REFUSED, NO_HOME, fail_startup, forwarded_input,
+};
 
 /// Serves the agent socket until the process ends.
 #[cfg(unix)]
@@ -47,10 +49,26 @@ pub fn forward(cli: &Cli, raw: &[OsString]) -> Option<ExitCode> {
     let Some(args) = args else {
         return Some(fail_startup(cli, &files(AGENT_NOT_UTF8)));
     };
-    Some(match forward_to_agent(Path::new(&socket), args) {
-        Ok(code) => ExitCode::from(code),
-        Err(error) => fail_startup(cli, &error),
-    })
+    let stdin = match forwarded_input(cli) {
+        Ok(stdin) => stdin,
+        Err(error) => return Some(fail_startup(cli, &error)),
+    };
+    Some(
+        match forward_to_agent(
+            Path::new(&socket),
+            args,
+            stdin.as_deref().map(str::as_bytes),
+        ) {
+            Ok(code) => ExitCode::from(code),
+            Err(error) => fail_startup(cli, &error),
+        },
+    )
+}
+
+/// Whether `RUSTYMEM_AGENT` asks this process to forward its command.
+#[cfg(unix)]
+pub fn is_forwarding() -> bool {
+    std::env::var_os(AGENT_VARIABLE).is_some_and(|value| !value.is_empty())
 }
 
 /// Whether the agent started this process for a sandboxed assistant.
@@ -69,6 +87,12 @@ pub fn serve(cli: &Cli, _: Option<&Path>) -> ExitCode {
 #[cfg(not(unix))]
 pub fn forward(_: &Cli, _: &[OsString]) -> Option<ExitCode> {
     None
+}
+
+/// No agent on Windows: nothing is forwarded.
+#[cfg(not(unix))]
+pub fn is_forwarding() -> bool {
+    false
 }
 
 /// No agent on Windows.

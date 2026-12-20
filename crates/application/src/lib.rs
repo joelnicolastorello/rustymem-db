@@ -17,17 +17,21 @@ mod views;
 pub use autosave::{ObserveInput, ObserveTranscript, PruneSessions};
 pub use backup::{BackupDatabase, DailyBackupOutcome, RunDailyBackup};
 pub use credentials::{
-    BindCredential, CredentialQueries, ExecInput, ExecWithSecret, HandOverSecrets, HttpInput,
-    HttpWithSecret, PinHostKeys, PinSource, ProbeKeychain, RemoveCredential, RevealSecret,
-    SaveCredential, SaveCredentialInput, SealState, SecretGate, SecretLogQuery, SshInput,
-    SshWithSecret,
+    BindCredential, CredentialQueries, ExecInput, ExecWithSecret, HandOverSecrets, HandoverPorts,
+    HttpInput, HttpWithSecret, PinHostKeys, PinSource, ProbeKeychain, ReceiveSecret,
+    RemoveCredential, RevealSecret, SaveCredential, SaveCredentialInput, SealState, SecretGate,
+    SecretLogQuery, SshInput, SshWithSecret, handover_receipt,
 };
 pub use error::{AppError, BundleFailure, Entity, Refusal};
 pub use memories::{
     AddMemory, AddMemoryInput, AppendMemory, ChangeMemoryStatus, EditMemory, EditMemoryInput,
     IndexQueries, LONG_MEMORY_BYTES, ListInput, LongMemory, MemoryQueries, StatusChange,
+    memory_index,
 };
-pub use migration::{ExportMigration, ImportMigration, MigrationImportInput};
+pub use migration::{
+    ExportMigration, ImportMigration, MigrationExportPorts, MigrationImportInput,
+    MigrationImportPorts,
+};
 pub use ports::{
     ApprovalGrants, Approver, BackupFolder, Clock, CredentialRepository, DatabaseBackup,
     HostKeyScanner, HttpClient, IntegrityGuard, MemoryRepository, MemorySink, MemorySource,
@@ -43,6 +47,6 @@ pub use views::{
     Approval, BinarySignature, ExportBundle, ExportedMigration, FolderIndex, HandedOver,
     HttpRequest, ImportedMigration, Integrity, KeychainProbe, LogChain, MemoryFilter,
     MemorySummary, MigrationPayload, MigrationSecret, Pinned, ProbeStep, RawMapping, RawMemory,
-    Screen, SearchQuery, SearchResults, SecretDelivery, SessionIndex, SessionState, SshTarget,
-    TopicContents, TopicSummary, TranscriptDelta,
+    Screen, SearchQuery, SearchResults, SearchScope, SecretDelivery, SessionIndex, SessionState,
+    SshTarget, TopicContents, TopicSummary, TranscriptDelta,
 };

@@ -60,8 +60,11 @@ impl MemoryRepository for World {
             .map(summary)
             .collect())
     }
-    fn record_reads(&self, _: &[MemoryName], _: Timestamp) -> Result<(), AppError> {
-        Ok(())
+    fn record_reads(&self, names: &[MemoryName], _: Timestamp) -> Result<usize, AppError> {
+        Ok(names.len())
+    }
+    fn longer_than(&self, _: usize) -> Result<Vec<(MemoryName, usize)>, AppError> {
+        Ok(Vec::new())
     }
     fn all(&self) -> Result<Vec<Memory>, AppError> {
         Ok(self.memories.borrow().clone())
@@ -77,17 +80,26 @@ impl TopicRepository for World {
     }
     fn list(&self) -> Result<Vec<TopicSummary>, AppError> {
         let count = u32::try_from(self.memories.borrow().len()).unwrap();
-        Ok(vec![TopicSummary {
-            name: TopicName::new("infra").unwrap(),
-            description: None,
-            memories: count,
-            credentials: 1,
-        }])
+        Ok(vec![
+            TopicSummary {
+                name: TopicName::new("infra").unwrap(),
+                description: None,
+                memories: count,
+                credentials: 1,
+            },
+            TopicSummary {
+                name: TopicName::new("vault-only").unwrap(),
+                description: Some(Description::new("bank logins").unwrap()),
+                memories: 0,
+                credentials: 4,
+            },
+        ])
     }
 }
 
 impl SearchIndex for World {
-    fn search(&self, _: &SearchQuery) -> Result<SearchResults, AppError> {
+    fn search(&self, query: &SearchQuery) -> Result<SearchResults, AppError> {
+        assert_eq!(query.scope, rustymem_application::SearchScope::MemoriesOnly);
         let memories = self.memories.borrow().iter().map(summary).collect();
         let credential = Credential {
             name: CredentialName::new("box-root").unwrap(),
@@ -294,4 +306,9 @@ fn the_index_resource_lists_and_reads() {
     let index = read["result"]["contents"][0]["text"].as_str().unwrap();
     assert!(index.starts_with("rustymem memory:"));
     assert!(!index.contains("box-root"));
+    // Memories only: no credential-only topic, no credential count.
+    assert!(!index.contains("vault-only"), "{index}");
+    assert!(!index.contains("bank logins"), "{index}");
+    assert!(!index.contains(" cred]"), "{index}");
+    assert!(index.contains("0 topics"), "{index}");
 }

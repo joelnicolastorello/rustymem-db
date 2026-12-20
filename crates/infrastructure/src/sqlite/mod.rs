@@ -4,6 +4,7 @@
 mod backup;
 mod credentials;
 mod memories;
+mod restore;
 mod rows;
 mod seal;
 mod search;
@@ -20,7 +21,7 @@ use std::path::Path;
 use rusqlite::Connection;
 use rustymem_application::AppError;
 
-const MIGRATIONS: [&str; 7] = [
+const MIGRATIONS: [&str; 8] = [
     include_str!("schema/0001_initial.sql"),
     include_str!("schema/0002_read_counts.sql"),
     include_str!("schema/0003_secret_uses.sql"),
@@ -28,6 +29,7 @@ const MIGRATIONS: [&str; 7] = [
     include_str!("schema/0005_bound_credentials.sql"),
     include_str!("schema/0006_handover_log.sql"),
     include_str!("schema/0007_sealed_security.sql"),
+    include_str!("schema/0008_grants_follow_credentials.sql"),
 ];
 /// Versions whose migration only keeps what a database made by an older version did: a new
 /// database takes the version without running it.
@@ -36,7 +38,7 @@ const BUSY_TIMEOUT_MS: i64 = 5_000;
 
 /// The database; it implements every storage port.
 pub struct SqliteStore {
-    connection: Connection,
+    pub(crate) connection: Connection,
 }
 
 impl SqliteStore {
@@ -46,8 +48,11 @@ impl SqliteStore {
             create_private_dir(parent)?;
         }
         let connection = Connection::open(path).map_err(storage)?;
+        // A newer schema is refused before its file mode or journal mode is touched.
+        let store = Self { connection };
+        store.checked_version()?;
         restrict_file(path)?;
-        Self::prepare(connection)
+        Self::prepare(store.connection)
     }
 
     /// Opens a throwaway database in memory.
@@ -83,23 +88,54 @@ impl SqliteStore {
         Ok(store)
     }
 
-    // Runs each migration newer than the stored version in its own transaction; a new database
-    // (version 0) skips the upgrade-only ones.
+    // Brings the schema up to date in one transaction that holds the write lock from the start:
+    // the version is read again under the lock, so two openings never migrate from the same
+    // state, and a creation cut short leaves version 0 and starts over as a new database (never
+    // as an old one, whose upgrade-only migrations would run). A version newer than this build
+    // knows is refused before anything is written.
     fn migrate(&self) -> Result<(), AppError> {
-        let current = usize::try_from(self.schema_version()?).map_err(|_| corrupt("version"))?;
-        for (index, sql) in MIGRATIONS.iter().enumerate().skip(current) {
-            let version = index + 1;
-            let transaction = self.connection.unchecked_transaction().map_err(storage)?;
-            if current > 0 || !UPGRADE_ONLY.contains(&version) {
-                transaction.execute_batch(sql).map_err(storage)?;
-            }
-            let version = i64::try_from(version).map_err(|_| corrupt("version"))?;
-            transaction
-                .pragma_update(None, "user_version", version)
-                .map_err(storage)?;
-            transaction.commit().map_err(storage)?;
+        if self.checked_version()? == MIGRATIONS.len() {
+            return Ok(());
         }
-        Ok(())
+        self.connection
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(storage)?;
+        let done = self
+            .apply_migrations()
+            .and_then(|()| self.connection.execute_batch("COMMIT").map_err(storage));
+        if done.is_err() && !self.connection.is_autocommit() {
+            self.connection.execute_batch("ROLLBACK").ok();
+        }
+        done
+    }
+
+    // Runs every migration newer than the stored version; a new database (version 0) skips the
+    // upgrade-only ones.
+    fn apply_migrations(&self) -> Result<(), AppError> {
+        let current = self.checked_version()?;
+        for (index, sql) in MIGRATIONS.iter().enumerate().skip(current) {
+            if current > 0 || !UPGRADE_ONLY.contains(&(index + 1)) {
+                self.connection.execute_batch(sql).map_err(storage)?;
+            }
+        }
+        let latest = i64::try_from(MIGRATIONS.len()).map_err(|_| corrupt("version"))?;
+        self.connection
+            .pragma_update(None, "user_version", latest)
+            .map_err(storage)
+    }
+
+    // The stored version, refused when it is newer than this build knows.
+    fn checked_version(&self) -> Result<usize, AppError> {
+        let current = usize::try_from(self.schema_version()?).map_err(|_| corrupt("version"))?;
+        if current > MIGRATIONS.len() {
+            return Err(AppError::Storage {
+                detail: format!(
+                    "schema {current} was made by a newer rustymem; this build knows up to {}",
+                    MIGRATIONS.len()
+                ),
+            });
+        }
+        Ok(current)
     }
 }
 
@@ -189,7 +225,7 @@ mod tests {
         .unwrap();
         drop(old);
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 7);
+        assert_eq!(store.schema_version().unwrap(), 8);
         assert_eq!(reveal_confirm(&store), Some("off".to_owned()));
         let name = MemoryName::new("old-note").unwrap();
         assert_eq!(
@@ -234,7 +270,7 @@ mod tests {
         use rustymem_domain::RevealConfirm;
 
         let fresh = SqliteStore::open_in_memory().unwrap();
-        assert_eq!(fresh.schema_version().unwrap(), 7);
+        assert_eq!(fresh.schema_version().unwrap(), 8);
         assert_eq!(reveal_confirm(&fresh), None);
         assert_eq!(fresh.load().unwrap().reveal_confirm, RevealConfirm::On);
 
@@ -252,5 +288,98 @@ mod tests {
         drop(old);
         let chosen = SqliteStore::open(&path).unwrap();
         assert_eq!(reveal_confirm(&chosen), Some("on".to_owned()));
+    }
+
+    #[test]
+    fn a_creation_cut_short_starts_over_as_a_new_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.db");
+        // A table of migration 3 already there makes the creation fail at that step.
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE secret_uses (id INTEGER);")
+            .unwrap();
+        assert!(SqliteStore::open(&path).is_err());
+        let left = Connection::open(&path).unwrap();
+        let version: i64 = left
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 0, "nothing of the cut creation is kept");
+        left.execute_batch("DROP TABLE secret_uses;").unwrap();
+        drop(left);
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!(
+            reveal_confirm(&store),
+            None,
+            "approvals keep their default, on"
+        );
+    }
+
+    #[test]
+    fn a_database_from_a_newer_version_is_refused_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE future (x); PRAGMA user_version = 99;")
+            .unwrap();
+        assert!(matches!(
+            SqliteStore::open(&path),
+            Err(AppError::Storage { .. })
+        ));
+        let reopened = Connection::open(&path).unwrap();
+        let version: i64 = reopened
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 99);
+        let journal: String = reopened
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal, "delete");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_ne!(mode, 0o600, "the file mode was changed");
+        }
+    }
+
+    #[test]
+    fn deleting_or_changing_a_credential_drops_its_remembered_approvals() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let grants = |store: &SqliteStore| -> i64 {
+            store
+                .connection
+                .query_row("SELECT count(*) FROM approval_grants", [], |row| row.get(0))
+                .unwrap()
+        };
+        let insert = "INSERT INTO topics (name, created_at, updated_at) VALUES ('t', 1, 1);
+             INSERT INTO credentials (name, topic_id, kind, has_secret, created_at, updated_at)
+             VALUES ('box', 1, 'ssh', 1, 1, 1);
+             INSERT INTO approval_grants VALUES ('box', 'ssh', 9999999999);";
+        store.connection.execute_batch(insert).unwrap();
+        store
+            .connection
+            .execute_batch("DELETE FROM credentials WHERE name = 'box';")
+            .unwrap();
+        assert_eq!(grants(&store), 0, "deleted with the credential");
+        store
+            .connection
+            .execute_batch(
+                "INSERT INTO credentials (name, topic_id, kind, has_secret, created_at, updated_at)
+                 VALUES ('box', 1, 'ssh', 1, 1, 1);
+                 INSERT INTO approval_grants VALUES ('box', 'ssh', 9999999999);
+                 UPDATE credentials SET host = 'elsewhere' WHERE name = 'box';",
+            )
+            .unwrap();
+        assert_eq!(grants(&store), 0, "dropped when the credential changes");
+        store
+            .connection
+            .execute_batch(
+                "INSERT INTO approval_grants VALUES ('box', 'ssh', 9999999999);
+                 INSERT INTO settings (key, value) VALUES ('approval-window', '5');",
+            )
+            .unwrap();
+        assert_eq!(grants(&store), 0, "dropped when the window changes");
     }
 }

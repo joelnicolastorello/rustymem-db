@@ -35,6 +35,20 @@ is published.
 - Approval adapters (`infrastructure/src/approval/`): the Linux and Windows dialogs are compiled
   on every system, so clippy on the Mac checks them too; their tests that need the real program
   (PowerShell) run only on Windows CI. macOS uses only `owner.rs` (Touch ID), built only there.
+- Review of 0.8.2 (decision 0026, unreleased, schema 8): `cred rm` deletes only stored secrets;
+  `doctor` probes in `rustymem-db-doctor`; `cred handover` holds copies in
+  `rustymem-db-handover` and exits 7 when it leaves secrets; `SealKeeper`
+  (`infrastructure/src/integrity.rs`) seals credential, settings and restore writes in their
+  transaction; the agent's changes of where a secret goes ask (`manage`). Tests use
+  `RUSTYMEM_TEST_VAULT` (a folder keychain, debug builds only); the per-database keychain
+  namespace is pending.
+- Third review (decision 0027, unreleased, schema still 8): `RUSTYMEM_TEST_VAULT` is refused in
+  release builds and with `RUSTYMEM_AGENT`; integration tests start `rustymem` through
+  `bootstrap/tests/common/mod.rs`, which drops every inherited `RUSTYMEM_*`. `migrate import`
+  replaces rows in one transaction (`sqlite/restore.rs`) and keeps local protections; handover
+  receivers answer through the hidden `cred receive`; daily backups live in
+  `<backup-dir>/db-<id>/`; the agent relays bytes as hex chunks; an unreadable seal key is
+  `Unverified`. Versioned keychain entries and strict-by-default are pending.
 - Pending work, untested parts and known limits: `docs/PENDING.md` (keep it current; this file
   does not list them).
 - `sh scripts/benchmark-tokens.sh [binary]` gives the token table of the README.

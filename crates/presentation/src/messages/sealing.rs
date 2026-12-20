@@ -51,5 +51,8 @@ pub(crate) fn seal_line(state: Integrity) -> &'static str {
             "seal: BROKEN: the security settings, a credential's destination, a remembered approval or the log changed outside rustymem, or the seal key is gone; until `rustymem cred seal`, every use of a secret asks and `cred exec` is off\n"
         }
         Integrity::Unavailable => "seal: unavailable (no secret store for its key)\n",
+        Integrity::Unverified => {
+            "seal: cannot be checked: the database was sealed but its key cannot be read now; until it can, every use of a secret asks, `cred exec` is off and credential or settings changes are refused\n"
+        }
     }
 }

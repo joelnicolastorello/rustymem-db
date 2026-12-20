@@ -1,10 +1,11 @@
 //! Memory reads: full memories and listings.
 
-use rustymem_domain::{Memory, MemoryName, Status, TopicName, UnusedDays};
+use rustymem_domain::{Memory, MemoryName, TopicName, UnusedDays};
 
 use super::find_existing;
 use crate::error::AppError;
-use crate::ports::{Clock, MemoryRepository};
+use crate::ports::{Clock, MemoryRepository, UnitOfWork};
+use crate::transaction::in_transaction;
 use crate::views::{MemoryFilter, MemorySummary};
 
 /// Which memories to list, as received from the edge.
@@ -41,15 +42,30 @@ impl<'a> MemoryQueries<'a> {
         Self { memories, clock }
     }
 
-    /// Full memories by name, in the order asked; each one counts as read.
-    pub fn show(&self, names: &[String]) -> Result<Vec<Memory>, AppError> {
-        let found: Vec<Memory> = names
+    /// Full memories by name, in the order asked; each distinct one counts as one read. The
+    /// reads and the counts happen in one transaction, and a memory that vanished in between
+    /// is a conflict that counts nothing.
+    pub fn show(&self, names: &[String], work: &dyn UnitOfWork) -> Result<Vec<Memory>, AppError> {
+        let wanted: Vec<MemoryName> = names
             .iter()
-            .map(|name| find_existing(self.memories, &MemoryName::new(name)?))
+            .map(|name| MemoryName::new(name))
             .collect::<Result<_, _>>()?;
-        let read: Vec<MemoryName> = found.iter().map(|memory| memory.name.clone()).collect();
-        self.memories.record_reads(&read, self.clock.now())?;
-        Ok(found)
+        in_transaction(work, || {
+            let found: Vec<Memory> = wanted
+                .iter()
+                .map(|name| find_existing(self.memories, name))
+                .collect::<Result<_, _>>()?;
+            let mut read: Vec<MemoryName> = Vec::new();
+            for memory in &found {
+                if !read.contains(&memory.name) {
+                    read.push(memory.name.clone());
+                }
+            }
+            if self.memories.record_reads(&read, self.clock.now())? != read.len() {
+                return Err(AppError::Conflict);
+            }
+            Ok(found)
+        })
     }
 
     /// Summaries for a listing.
@@ -74,14 +90,9 @@ impl<'a> MemoryQueries<'a> {
     pub fn long(&self) -> Result<Vec<LongMemory>, AppError> {
         let mut long: Vec<LongMemory> = self
             .memories
-            .all()?
+            .longer_than(LONG_MEMORY_BYTES)?
             .into_iter()
-            .filter(|memory| memory.status == Status::Active)
-            .map(|memory| LongMemory {
-                bytes: memory.body.as_str().len(),
-                name: memory.name,
-            })
-            .filter(|memory| memory.bytes > LONG_MEMORY_BYTES)
+            .map(|(name, bytes)| LongMemory { name, bytes })
             .collect();
         long.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
         Ok(long)

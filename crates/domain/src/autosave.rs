@@ -125,6 +125,8 @@ impl SessionId {
 pub struct ToolCall<'a> {
     pub name: &'a str,
     pub command: Option<&'a str>,
+    /// Its result came back without an error; only a confirmed save resets the count.
+    pub confirmed: bool,
 }
 
 impl ToolCall<'_> {
@@ -147,7 +149,7 @@ impl Activity {
     #[must_use]
     pub fn with_call(self, call: ToolCall<'_>) -> Self {
         let work = u32::from(call.is_work());
-        let calls_after_save = if call.command.is_some_and(is_memory_save) {
+        let calls_after_save = if call.confirmed && call.command.is_some_and(is_memory_save) {
             Some(0)
         } else {
             self.calls_after_save
@@ -253,6 +255,7 @@ mod tests {
         ToolCall {
             name: "Bash",
             command: Some(command),
+            confirmed: true,
         }
     }
 
@@ -263,22 +266,40 @@ mod tests {
     }
 
     #[test]
+    fn a_save_whose_result_failed_does_not_reset_the_count() {
+        let failed = ToolCall {
+            name: "Bash",
+            command: Some("rustymem add note -t work -d x -b y"),
+            confirmed: false,
+        };
+        let after = activity(&["cargo build"]).with_call(failed);
+        assert_eq!(after.calls_after_save(), None);
+        let saved =
+            activity(&["cargo build"]).with_call(bash("rustymem add note -t work -d x -b y"));
+        assert_eq!(saved.calls_after_save(), Some(0));
+    }
+
+    #[test]
     fn only_work_calls_are_counted() {
         let edit = ToolCall {
             name: "Edit",
             command: None,
+            confirmed: true,
         };
         let read = ToolCall {
             name: "Read",
             command: None,
+            confirmed: true,
         };
         let grep = ToolCall {
             name: "mcp__x__grep",
             command: Some("rm -rf x"),
+            confirmed: true,
         };
         let unnamed = ToolCall {
             name: "",
             command: Some("cargo build"),
+            confirmed: true,
         };
         let sum = [
             edit,

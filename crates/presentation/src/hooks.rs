@@ -10,7 +10,7 @@ use rustymem_domain::{AutosaveDecision, Moment};
 use serde::Deserialize;
 
 use crate::cli::HookEvent;
-use crate::commands::{Services, piped_input, report, write_out};
+use crate::commands::{Environment, Services, piped_input, report, write_out};
 use crate::{messages, render};
 
 /// The fields of the hook JSON that matter here; the rest is ignored.
@@ -24,14 +24,20 @@ struct HookInput {
 
 /// Runs a hook: errors go to standard error and the exit code is always 0; a session that starts
 /// without memory is also told so on standard output, which the assistant reads.
-pub(crate) fn run(event: HookEvent, services: &Services<'_>) -> ExitCode {
+pub(crate) fn run(
+    event: HookEvent,
+    services: &Services<'_>,
+    environment: &Environment,
+) -> ExitCode {
     let input = read_input();
     let text = match event {
-        HookEvent::SessionStart => session_start(services, &input).unwrap_or_else(|error| {
-            let detail = messages::error(&error);
-            report(&detail);
-            messages::memory_unavailable(&detail)
-        }),
+        HookEvent::SessionStart => {
+            session_start(services, environment, &input).unwrap_or_else(|error| {
+                let detail = messages::error(&error);
+                report(&detail);
+                messages::memory_unavailable(&detail)
+            })
+        }
         HookEvent::Stop => quiet(observe(services, &input, Moment::TurnEnded), false),
         HookEvent::UserPromptSubmit => {
             quiet(observe(services, &input, Moment::PromptSubmitted), true)
@@ -53,7 +59,11 @@ fn read_input() -> HookInput {
 
 /// Prints the index after forgetting old sessions and taking the daily backup; a failed backup
 /// is added to the index so the assistant can tell the user.
-fn session_start(services: &Services<'_>, input: &HookInput) -> Result<String, AppError> {
+fn session_start(
+    services: &Services<'_>,
+    environment: &Environment,
+    input: &HookInput,
+) -> Result<String, AppError> {
     if let Err(error) = PruneSessions::new(services.sessions, services.clock).execute() {
         report(&messages::error(&error));
     }
@@ -63,7 +73,7 @@ fn session_start(services: &Services<'_>, input: &HookInput) -> Result<String, A
         services.backups,
         services.clock,
     )
-    .execute();
+    .execute(&environment.backup_owner);
     let index = IndexQueries::new(
         services.memories,
         services.topics,

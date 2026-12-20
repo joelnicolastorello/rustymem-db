@@ -1,26 +1,29 @@
-//! Consistent copies of the database with `VACUUM INTO`.
+//! Consistent copies of the database with `VACUUM INTO`, and restores of a checked image.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use rusqlite::{Connection, MAIN_DB, OpenFlags};
-use rustymem_application::{AppError, BundleFailure, DatabaseBackup, Entity};
+use rustymem_application::{AppError, DatabaseBackup, Entity};
+use rustymem_domain::CredentialName;
 
-use super::{BUSY_TIMEOUT_MS, MIGRATIONS, SqliteStore, create_private_dir, restrict_file, storage};
+use super::restore::Staged;
+use super::{SqliteStore, create_private_dir, restrict_file, storage};
 
 impl DatabaseBackup for SqliteStore {
-    // Refuses an existing file and writes a compact copy under a temporary name, so a copy cut
-    // short never takes the final name; the file is readable only by the user.
+    // Writes a compact copy into a private, unique folder next to the final name, then publishes
+    // it with a link that fails when the name is taken, so two copies never share one file and a
+    // copy cut short never takes the final name; the file is readable only by the user.
     fn copy_to(&self, file: &Path) -> Result<(), AppError> {
         if file.symlink_metadata().is_ok() {
-            return Err(AppError::AlreadyExists {
-                entity: Entity::File,
-                name: file.display().to_string(),
-            });
+            return Err(taken(file));
         }
         let parent = file.parent().unwrap_or_else(|| Path::new("."));
         create_private_dir(parent)?;
-        let partial = partial_path(file);
+        let staging = tempfile::Builder::new()
+            .prefix(".rustymem-copy.")
+            .tempdir_in(parent)
+            .map_err(|error| files(&error))?;
+        let partial = staging.path().join("copy.db");
         let target = partial.to_str().ok_or_else(|| AppError::Files {
             detail: format!("{}: the path is not valid UTF-8", file.display()),
         })?;
@@ -28,9 +31,7 @@ impl DatabaseBackup for SqliteStore {
             .execute("VACUUM INTO ?1", [target])
             .map_err(storage)?;
         restrict_file(&partial)?;
-        fs::rename(&partial, file).map_err(|error| AppError::Files {
-            detail: format!("{}: {error}", file.display()),
-        })
+        publish(&partial, file)
     }
 
     // Copies into a private temporary folder, reads the copy and lets the folder go.
@@ -41,49 +42,41 @@ impl DatabaseBackup for SqliteStore {
         fs::read(&file).map_err(|error| files(&error))
     }
 
-    // Checks the image in a temporary file, copies it over the open database with the backup API
-    // and runs the migrations so an older image is upgraded.
-    fn restore(&self, image: &[u8]) -> Result<(), AppError> {
-        let dir = tempfile::tempdir().map_err(|error| files(&error))?;
-        let source = dir.path().join("image.db");
-        fs::write(&source, image).map_err(|error| files(&error))?;
-        check_image(&source)?;
-        let path = self
-            .connection
-            .path()
-            .filter(|path| !path.is_empty())
-            .ok_or_else(|| AppError::Storage {
-                detail: "the database is not a file, so it cannot be replaced".to_owned(),
-            })?;
-        let cached = self.schema_cookie()?;
-        let mut target = Connection::open(path).map_err(storage)?;
-        target
-            .pragma_update(None, "busy_timeout", BUSY_TIMEOUT_MS)
-            .map_err(storage)?;
-        target
-            .restore(MAIN_DB, &source, None::<fn(rusqlite::backup::Progress)>)
-            .map_err(storage)?;
-        // A new cookie makes the open connection drop the schema it cached before the restore.
-        target
-            .pragma_update(None, "schema_version", cached.wrapping_add(1))
-            .map_err(storage)?;
-        drop(target);
-        // Running one query now makes SQLite see the new cookie and reload the schema.
+    fn inspect(&self, image: &[u8]) -> Result<Vec<CredentialName>, AppError> {
+        Staged::new(image)?.stored_secrets()
+    }
+
+    // SQLite's count of commits by other connections, as this connection last saw it.
+    fn change_mark(&self) -> Result<i64, AppError> {
         self.connection
-            .query_row("SELECT count(*) FROM sqlite_master", [], |row| {
-                row.get::<_, i64>(0)
-            })
-            .map_err(storage)?;
-        self.migrate()
+            .pragma_query_value(None, "data_version", |row| row.get(0))
+            .map_err(storage)
+    }
+
+    // Checks and upgrades the image in a private copy, then replaces the rows in one step.
+    fn restore(&self, image: &[u8]) -> Result<(), AppError> {
+        let staged = Staged::new(image)?;
+        self.replace_rows(&staged)
     }
 }
 
-impl SqliteStore {
-    // The schema cookie the open connection has cached.
-    fn schema_cookie(&self) -> Result<i64, AppError> {
-        self.connection
-            .pragma_query_value(None, "schema_version", |row| row.get(0))
-            .map_err(storage)
+/// Gives a finished copy its final name; a name taken meanwhile fails with `AlreadyExists` and
+/// keeps the file that holds it.
+fn publish(partial: &Path, file: &Path) -> Result<(), AppError> {
+    match fs::hard_link(partial, file) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(taken(file)),
+        Err(error) => Err(AppError::Files {
+            detail: format!("{}: {error}", file.display()),
+        }),
+    }
+}
+
+/// The error for a file name already in use.
+fn taken(file: &Path) -> AppError {
+    AppError::AlreadyExists {
+        entity: Entity::File,
+        name: file.display().to_string(),
     }
 }
 
@@ -94,38 +87,12 @@ fn files(error: &std::io::Error) -> AppError {
     }
 }
 
-/// Opens an image read-only and requires a sound database of a schema this build supports; any
-/// other outcome is a bad image, even when the file is not a database at all.
-fn check_image(source: &Path) -> Result<(), AppError> {
-    let bad = || AppError::Bundle(BundleFailure::DatabaseImage);
-    let image =
-        Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|_| bad())?;
-    let verdict: String = image
-        .pragma_query_value(None, "integrity_check", |row| row.get(0))
-        .map_err(|_| bad())?;
-    let version: i64 = image
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(|_| bad())?;
-    let supported = 1..=i64::try_from(MIGRATIONS.len()).unwrap_or(0);
-    if verdict == "ok" && supported.contains(&version) {
-        Ok(())
-    } else {
-        Err(bad())
-    }
-}
-
-/// A hidden name next to the final file, unique to this process.
-fn partial_path(file: &Path) -> PathBuf {
-    let name = file
-        .file_name()
-        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-    file.with_file_name(format!(".{name}.{}.partial", std::process::id()))
-}
-
 #[cfg(test)]
 mod tests {
-    use rustymem_application::{DatabaseBackup, UnitOfWork};
+    use rusqlite::Connection;
+    use rustymem_application::{BundleFailure, DatabaseBackup, UnitOfWork};
 
+    use super::super::MIGRATIONS;
     use super::*;
 
     #[test]
@@ -137,7 +104,7 @@ mod tests {
         store.copy_to(&copy).unwrap();
         assert_eq!(
             SqliteStore::open(&copy).unwrap().schema_version().unwrap(),
-            7
+            8
         );
         let left: Vec<_> = fs::read_dir(copy.parent().unwrap()).unwrap().collect();
         assert_eq!(left.len(), 1);
@@ -207,7 +174,7 @@ mod tests {
         let image = fs::read(&old_path).unwrap();
         let target = SqliteStore::open(&dir.path().join("target.db")).unwrap();
         target.restore(&image).unwrap();
-        assert_eq!(target.schema_version().unwrap(), 7);
+        assert_eq!(target.schema_version().unwrap(), 8);
         target
             .connection
             .execute_batch("SELECT read_count FROM memories")
@@ -243,13 +210,141 @@ mod tests {
     }
 
     #[test]
-    fn an_in_memory_database_cannot_be_replaced() {
+    fn a_name_taken_while_copying_keeps_the_file_that_holds_it() {
         let dir = tempfile::tempdir().unwrap();
-        let image = filled_store(dir.path(), "source.db").snapshot().unwrap();
-        let store = SqliteStore::open_in_memory().unwrap();
+        let partial = dir.path().join("partial.db");
+        let file = dir.path().join("copy.db");
+        fs::write(&partial, b"new").unwrap();
+        fs::write(&file, b"first").unwrap();
         assert!(matches!(
-            store.restore(&image),
-            Err(AppError::Storage { .. })
+            publish(&partial, &file),
+            Err(AppError::AlreadyExists { .. })
+        ));
+        assert_eq!(fs::read(&file).unwrap(), b"first");
+    }
+
+    #[test]
+    fn a_sound_image_of_another_application_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = filled_store(dir.path(), "target.db");
+        let foreign = dir.path().join("foreign.db");
+        Connection::open(&foreign)
+            .unwrap()
+            .execute_batch("CREATE TABLE notes (x); PRAGMA user_version = 7;")
+            .unwrap();
+        assert!(matches!(
+            target.restore(&fs::read(&foreign).unwrap()),
+            Err(AppError::Bundle(BundleFailure::DatabaseImage))
+        ));
+        assert_eq!(memory_count(&target), 1);
+    }
+
+    #[test]
+    fn a_restored_image_brings_no_remembered_approvals() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = filled_store(dir.path(), "source.db");
+        source
+            .connection
+            .execute_batch(
+                "INSERT INTO credentials (name, topic_id, kind, has_secret, created_at, updated_at)
+                 VALUES ('box', 1, 'ssh', 1, 1, 1);
+                 INSERT INTO approval_grants VALUES ('box', 'ssh', 9999999999);",
+            )
+            .unwrap();
+        let target = SqliteStore::open(&dir.path().join("target.db")).unwrap();
+        target.restore(&source.snapshot().unwrap()).unwrap();
+        let grants: i64 = target
+            .connection
+            .query_row("SELECT count(*) FROM approval_grants", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(grants, 0);
+    }
+
+    #[test]
+    fn an_image_whose_search_index_went_stale_is_searchable_after_the_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = filled_store(dir.path(), "source.db");
+        // An inert trigger under the real name: the body changes, the index does not.
+        source
+            .connection
+            .execute_batch(
+                "DROP TRIGGER memories_after_update;
+                 CREATE TRIGGER memories_after_update AFTER UPDATE OF name, description, body
+                 ON memories BEGIN SELECT 1; END;
+                 UPDATE memories SET body = 'Zebra crossing' WHERE name = 'kept-note';",
+            )
+            .unwrap();
+        let target = SqliteStore::open(&dir.path().join("target.db")).unwrap();
+        target.restore(&source.snapshot().unwrap()).unwrap();
+        let hits: i64 = target
+            .connection
+            .query_row(
+                "SELECT count(*) FROM memory_search WHERE memory_search MATCH 'zebra'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(hits, 1);
+        target
+            .connection
+            .execute_batch(super::super::restore::SEARCH_CHECKS)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_restore_rolled_back_with_its_transaction_leaves_the_rows_as_they_were() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = SqliteStore::open(&dir.path().join("empty.db"))
+            .unwrap()
+            .snapshot()
+            .unwrap();
+        let target = filled_store(dir.path(), "target.db");
+        let failed = target.run(&mut || {
+            target.restore(&image)?;
+            Err(AppError::Conflict)
+        });
+        assert!(matches!(failed, Err(AppError::Conflict)));
+        assert_eq!(memory_count(&target), 1);
+    }
+
+    #[test]
+    fn the_change_mark_moves_only_with_another_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = filled_store(dir.path(), "memory.db");
+        let before = store.change_mark().unwrap();
+        store
+            .connection
+            .execute_batch("UPDATE memories SET pinned = 1")
+            .unwrap();
+        assert_eq!(store.change_mark().unwrap(), before);
+        Connection::open(dir.path().join("memory.db"))
+            .unwrap()
+            .execute_batch("UPDATE memories SET pinned = 0")
+            .unwrap();
+        assert_ne!(store.change_mark().unwrap(), before);
+    }
+
+    #[test]
+    fn inspecting_an_image_names_its_stored_secrets_and_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = filled_store(dir.path(), "source.db");
+        source
+            .connection
+            .execute_batch(
+                "INSERT INTO credentials (name, topic_id, kind, has_secret, created_at, updated_at)
+                 VALUES ('box', 1, 'ssh', 1, 1, 1), ('bare', 1, 'ssh', 0, 1, 1);",
+            )
+            .unwrap();
+        let target = filled_store(dir.path(), "target.db");
+        let names = target.inspect(&source.snapshot().unwrap()).unwrap();
+        assert_eq!(
+            names.iter().map(CredentialName::as_str).collect::<Vec<_>>(),
+            ["box"]
+        );
+        assert_eq!(memory_count(&target), 1);
+        assert!(matches!(
+            target.inspect(b"not a database at all, just some text"),
+            Err(AppError::Bundle(BundleFailure::DatabaseImage))
         ));
     }
 }

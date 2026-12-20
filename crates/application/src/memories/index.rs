@@ -6,7 +6,31 @@ use rustymem_domain::{TopicName, topic_for_folder};
 
 use crate::error::AppError;
 use crate::ports::{CredentialRepository, MemoryRepository, SettingsRepository, TopicRepository};
-use crate::views::{FolderIndex, MemoryFilter, SessionIndex};
+use crate::views::{FolderIndex, MemoryFilter, SessionIndex, TopicSummary};
+
+/// Builds the index for an interface that may see memories only (MCP): pinned memories and the
+/// topics that hold active memories, with no credential count, name or credential-only topic.
+pub fn memory_index(
+    memories: &dyn MemoryRepository,
+    topics: &dyn TopicRepository,
+    settings: &dyn SettingsRepository,
+) -> Result<SessionIndex, AppError> {
+    let topics = topics
+        .list()?
+        .into_iter()
+        .filter(|topic| topic.memories > 0)
+        .map(|topic| TopicSummary {
+            credentials: 0,
+            ..topic
+        })
+        .collect();
+    Ok(SessionIndex {
+        pinned: memories.summaries(&MemoryFilter::Pinned)?,
+        here: None,
+        topics,
+        budget: settings.load()?.index_budget,
+    })
+}
 
 /// Builds the session index.
 pub struct IndexQueries<'a> {

@@ -6,9 +6,13 @@ use rustymem_domain::{
 
 use crate::error::{AppError, Refusal};
 use crate::ports::{
-    ApprovalGrants, Approver, Clock, IntegrityGuard, SecretUseLog, SettingsRepository,
+    ApprovalGrants, Approver, Clock, IntegrityGuard, SecretUseLog, SettingsRepository, UnitOfWork,
 };
+use crate::transaction::in_transaction;
 use crate::views::{Approval, Integrity};
+
+/// Checks, after the owner answered, that what the request was decided on is unchanged.
+pub(crate) type StillCurrent<'c> = &'c dyn Fn() -> Result<(), AppError>;
 
 /// Decides whether a request for secrets goes through and logs the decision.
 pub struct SecretGate<'a> {
@@ -18,6 +22,7 @@ pub struct SecretGate<'a> {
     clock: &'a dyn Clock,
     integrity: Option<&'a dyn IntegrityGuard>,
     grants: Option<&'a dyn ApprovalGrants>,
+    work: Option<&'a dyn UnitOfWork>,
 }
 
 impl<'a> SecretGate<'a> {
@@ -36,26 +41,41 @@ impl<'a> SecretGate<'a> {
             clock,
             integrity: None,
             grants: None,
+            work: None,
         }
     }
 
-    /// Adds the seal check and the approvals remembered for `approval-window`; every gate of
-    /// the program has both, tests may leave them out.
+    /// Adds the seal check and the approvals remembered for `approval-window`, kept in the
+    /// transactions of `work`; every gate of the program has them, tests may leave them out.
     #[must_use]
     pub fn guarded(
         mut self,
         integrity: &'a dyn IntegrityGuard,
         grants: &'a dyn ApprovalGrants,
+        work: &'a dyn UnitOfWork,
     ) -> Self {
         self.integrity = Some(integrity);
         self.grants = Some(grants);
+        self.work = Some(work);
         self
     }
 
     /// Lets the request through, asking first when approvals are on or the action always asks;
     /// logs it either way. A log that cannot be written stops the request, so nothing is handed
-    /// out unrecorded.
+    /// out unrecorded, and an approval is remembered only after its entry is in the log.
     pub(crate) fn admit(&self, request: SecretRequest) -> Result<(), AppError> {
+        self.admit_while(request, &|| Ok(()))
+    }
+
+    /// Like [`Self::admit`]; when the owner approves, `current` must still hold before the
+    /// approval is remembered, checked in the same transaction that remembers it (with the
+    /// window of the settings as they are then), so an approval given while the credential or
+    /// the window changed is logged but never kept for later.
+    pub(crate) fn admit_while(
+        &self,
+        request: SecretRequest,
+        current: StillCurrent<'_>,
+    ) -> Result<(), AppError> {
         let tampered = self.tampered()?;
         let settings = if tampered {
             safest()
@@ -72,14 +92,15 @@ impl<'a> SecretGate<'a> {
         }
         let now = self.clock.now();
         let outcome = self.decide(&request, &settings, now)?;
-        if outcome == SecretOutcome::Approved {
-            self.remember(&request, &settings, now)?;
-        }
-        self.log.record(&SecretUse {
+        let entry = SecretUse {
             at: now,
-            request,
+            request: request.for_log(),
             outcome,
-        })?;
+        };
+        self.log.record(&entry)?;
+        if outcome == SecretOutcome::Approved {
+            self.remember(&entry, &settings, tampered, current)?;
+        }
         match outcome {
             SecretOutcome::Given | SecretOutcome::Approved | SecretOutcome::Remembered => Ok(()),
             SecretOutcome::Denied => Err(AppError::NotApproved(Refusal::Denied)),
@@ -87,10 +108,14 @@ impl<'a> SecretGate<'a> {
         }
     }
 
-    // Whether the security state differs from its seal, so the stored settings are not trusted.
+    // Whether the security state differs from its seal, or a seal exists that cannot be
+    // checked now, so the stored settings are not trusted.
     fn tampered(&self) -> Result<bool, AppError> {
         match self.integrity {
-            Some(integrity) => Ok(integrity.integrity()? == Integrity::Tampered),
+            Some(integrity) => Ok(matches!(
+                integrity.integrity()?,
+                Integrity::Tampered | Integrity::Unverified
+            )),
             None => Ok(false),
         }
     }
@@ -107,34 +132,60 @@ impl<'a> SecretGate<'a> {
         if !asks {
             return Ok(SecretOutcome::Given);
         }
-        if let (Some(grants), Some(credential)) =
-            (self.windowed(request, settings), &request.credential)
+        let windowed = self.windowed(request, settings);
+        if let (Some(grants), Some(credential)) = (windowed, &request.credential)
             && grants.covered(credential, request.action, now)?
         {
             return Ok(SecretOutcome::Remembered);
         }
-        Ok(match self.approver.ask(request) {
+        let reuse = match (windowed, &request.credential) {
+            (Some(_), Some(_)) => settings.approval_window.minutes(),
+            _ => 0,
+        };
+        Ok(match self.approver.ask(request, reuse) {
             Approval::Granted => SecretOutcome::Approved,
             Approval::Denied => SecretOutcome::Denied,
             Approval::Unavailable => SecretOutcome::NoPrompt,
         })
     }
 
-    // Keeps an approval for `approval-window` minutes when the setting allows it.
+    // Keeps an approval for `approval-window` minutes when the setting allows it, after
+    // checking in one transaction that the request still stands and taking the shorter of the
+    // window asked under and the window now.
     fn remember(
         &self,
-        request: &SecretRequest,
-        settings: &Settings,
-        now: Timestamp,
+        entry: &SecretUse,
+        asked_under: &Settings,
+        tampered: bool,
+        current: StillCurrent<'_>,
     ) -> Result<(), AppError> {
-        if let (Some(grants), Some(credential)) =
-            (self.windowed(request, settings), &request.credential)
-        {
-            let seconds = i64::from(settings.approval_window.minutes()) * 60;
-            let until = Timestamp::from_unix_seconds(now.unix_seconds().saturating_add(seconds));
-            grants.grant(credential, request.action, until)?;
-        }
-        Ok(())
+        let (request, now) = (&entry.request, entry.at);
+        let (Some(_), Some(credential), Some(work)) = (
+            self.windowed(request, asked_under),
+            &request.credential,
+            self.work,
+        ) else {
+            return current();
+        };
+        in_transaction(work, || {
+            current()?;
+            let now_settings = if tampered {
+                safest()
+            } else {
+                self.settings.load()?
+            };
+            let minutes = asked_under
+                .approval_window
+                .min(now_settings.approval_window)
+                .minutes();
+            if let (Some(grants), true) = (self.grants, minutes > 0) {
+                let seconds = i64::from(minutes) * 60;
+                let until =
+                    Timestamp::from_unix_seconds(now.unix_seconds().saturating_add(seconds));
+                grants.grant(credential, request.action, until)?;
+            }
+            Ok(())
+        })
     }
 
     // The remembered approvals, when the action uses a secret and the window is open.
@@ -172,6 +223,7 @@ pub(crate) mod fakes {
     use crate::error::AppError;
     use crate::ports::{
         ApprovalGrants, Approver, Clock, IntegrityGuard, SecretUseLog, SettingsRepository,
+        UnitOfWork,
     };
     use crate::views::{Approval, Integrity, LogChain};
 
@@ -182,8 +234,11 @@ pub(crate) mod fakes {
         pub answer: Approval,
         pub asked: Cell<u32>,
         pub log: RefCell<Vec<SecretUse>>,
+        pub log_fails: Cell<bool>,
         pub seal: Cell<Integrity>,
         pub grants: RefCell<Vec<(CredentialName, SecretAction, Timestamp)>>,
+        /// Settings another command stores when the next transaction begins.
+        pub meanwhile: RefCell<Option<Settings>>,
     }
 
     impl GateWorld {
@@ -197,8 +252,10 @@ pub(crate) mod fakes {
                 answer,
                 asked: Cell::new(0),
                 log: RefCell::new(Vec::new()),
+                log_fails: Cell::new(false),
                 seal: Cell::new(Integrity::Intact),
                 grants: RefCell::new(Vec::new()),
+                meanwhile: RefCell::new(None),
             }
         }
 
@@ -211,7 +268,7 @@ pub(crate) mod fakes {
 
         /// The gate over this world.
         pub(crate) fn gate(&self) -> SecretGate<'_> {
-            SecretGate::new(self, self, self, self).guarded(self, self)
+            SecretGate::new(self, self, self, self).guarded(self, self, self)
         }
 
         /// The outcomes logged so far, oldest first.
@@ -234,8 +291,17 @@ pub(crate) mod fakes {
         }
     }
 
+    impl UnitOfWork for GateWorld {
+        fn run(&self, operation: &mut dyn FnMut() -> Result<(), AppError>) -> Result<(), AppError> {
+            if let Some(other) = self.meanwhile.borrow_mut().take() {
+                *self.settings.borrow_mut() = other;
+            }
+            operation()
+        }
+    }
+
     impl Approver for GateWorld {
-        fn ask(&self, _: &SecretRequest) -> Approval {
+        fn ask(&self, _: &SecretRequest, _: u32) -> Approval {
             self.asked.set(self.asked.get() + 1);
             self.answer
         }
@@ -243,6 +309,11 @@ pub(crate) mod fakes {
 
     impl SecretUseLog for GateWorld {
         fn record(&self, entry: &SecretUse) -> Result<(), AppError> {
+            if self.log_fails.get() {
+                return Err(AppError::Storage {
+                    detail: "log full".to_owned(),
+                });
+            }
             self.log.borrow_mut().push(entry.clone());
             Ok(())
         }
@@ -434,5 +505,55 @@ mod tests {
         world.gate().admit(ssh()).unwrap();
         assert_eq!(world.asked.get(), 2);
         assert_eq!(world.outcomes(), ["approved", "approved"]);
+    }
+
+    #[test]
+    fn a_seal_whose_key_cannot_be_read_counts_as_broken() {
+        let world = GateWorld::new(Approval::Granted);
+        world.seal.set(Integrity::Unverified);
+        let refused = world.gate().admit(exec_request());
+        assert!(matches!(
+            refused,
+            Err(AppError::NotApproved(Refusal::Tampered))
+        ));
+    }
+
+    #[test]
+    fn an_approval_whose_log_entry_fails_is_not_remembered() {
+        let world = GateWorld::confirming(Approval::Granted);
+        *world.settings.borrow_mut() = Settings::default()
+            .with(SettingKey::ApprovalWindow, "30")
+            .unwrap();
+        world.log_fails.set(true);
+        assert!(world.gate().admit(exec_request()).is_err());
+        assert!(world.grants.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_approval_given_while_the_credential_changed_is_logged_but_not_kept() {
+        let world = GateWorld::confirming(Approval::Granted);
+        *world.settings.borrow_mut() = Settings::default()
+            .with(SettingKey::ApprovalWindow, "30")
+            .unwrap();
+        let changed = world
+            .gate()
+            .admit_while(exec_request(), &|| Err(AppError::Conflict));
+        assert!(matches!(changed, Err(AppError::Conflict)));
+        assert_eq!(world.outcomes(), ["approved"]);
+        assert!(world.grants.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_window_shortened_during_the_dialog_keeps_the_shorter_one() {
+        let world = GateWorld::confirming(Approval::Granted);
+        *world.settings.borrow_mut() = Settings::default()
+            .with(SettingKey::ApprovalWindow, "30")
+            .unwrap();
+        let shorter = Settings::default()
+            .with(SettingKey::ApprovalWindow, "5")
+            .unwrap();
+        *world.meanwhile.borrow_mut() = Some(shorter);
+        world.gate().admit(exec_request()).unwrap();
+        assert_eq!(world.grants.borrow()[0].2.unix_seconds(), 42 + 5 * 60);
     }
 }

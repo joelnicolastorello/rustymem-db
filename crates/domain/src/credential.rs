@@ -9,7 +9,8 @@ use crate::time::Timestamp;
 
 const HOST_MAX: usize = 253;
 const USERNAME_MAX: usize = 128;
-const SECRET_MAX_BYTES: usize = 8 * 1024;
+/// The largest secret kept, in bytes.
+pub const SECRET_MAX_BYTES: usize = 8 * 1024;
 const ENV_VAR_MAX: usize = 64;
 
 /// Variable that `cred exec` fills when no other name is given.
@@ -141,14 +142,21 @@ impl Username {
 pub struct SecretValue(String);
 
 impl SecretValue {
-    /// Validates a secret, dropping the line break that standard input adds at the end.
+    /// Validates a secret typed or piped in, dropping the line break that standard input adds
+    /// at the end.
     pub fn new(value: &str) -> Result<Self, DomainError> {
         let trimmed = value.strip_suffix('\n').unwrap_or(value);
         let trimmed = trimmed.strip_suffix('\r').unwrap_or(trimmed);
-        if trimmed.is_empty() {
+        Self::from_stored(trimmed)
+    }
+
+    /// Validates a secret read back from a secret store exactly as it was kept: nothing is
+    /// trimmed, so what was stored is what comes back.
+    pub fn from_stored(value: &str) -> Result<Self, DomainError> {
+        if value.is_empty() {
             return Err(DomainError::new(Field::Secret, Reason::Empty));
         }
-        if trimmed.len() > SECRET_MAX_BYTES {
+        if value.len() > SECRET_MAX_BYTES {
             return Err(DomainError::new(
                 Field::Secret,
                 Reason::TooLong {
@@ -156,10 +164,10 @@ impl SecretValue {
                 },
             ));
         }
-        if trimmed.contains('\0') {
+        if value.contains('\0') {
             return Err(DomainError::new(Field::Secret, Reason::BadCharacter));
         }
-        Ok(Self(trimmed.to_owned()))
+        Ok(Self(value.to_owned()))
     }
 
     /// The secret in clear text, only for the keychain and for an explicit reveal.
@@ -273,6 +281,16 @@ mod tests {
         assert_eq!(secret.expose(), "p4ss");
         assert_eq!(format!("{secret:?}"), "SecretValue(<hidden>)");
         assert_eq!(SecretValue::new("\n").unwrap_err().reason, Reason::Empty);
+    }
+
+    #[test]
+    fn a_stored_secret_comes_back_exactly_as_kept() {
+        let kept = SecretValue::from_stored("line\n").unwrap();
+        assert_eq!(kept.expose(), "line\n");
+        assert_eq!(
+            SecretValue::from_stored("").unwrap_err().reason,
+            Reason::Empty
+        );
     }
 
     #[test]

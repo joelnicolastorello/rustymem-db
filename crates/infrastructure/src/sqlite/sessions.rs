@@ -18,7 +18,10 @@ ON CONFLICT (session_id) DO UPDATE
 SET transcript_offset = excluded.transcript_offset,
     calls_since_save = excluded.calls_since_save,
     reminders = excluded.reminders,
-    updated_at = excluded.updated_at";
+    updated_at = excluded.updated_at
+WHERE hook_sessions.transcript_offset = ?6
+  AND hook_sessions.calls_since_save = ?7
+  AND hook_sessions.reminders = ?8";
 
 const PRUNE: &str = "DELETE FROM hook_sessions WHERE updated_at < ?1";
 
@@ -50,23 +53,30 @@ impl SessionRepository for SqliteStore {
     fn save(
         &self,
         session: &SessionId,
-        state: &SessionState,
+        previous: &SessionState,
+        next: &SessionState,
         now: Timestamp,
-    ) -> Result<(), AppError> {
-        let offset = i64::try_from(state.offset).map_err(|_| corrupt("transcript_offset"))?;
-        self.connection
+    ) -> Result<bool, AppError> {
+        let offset = |state: &SessionState| {
+            i64::try_from(state.offset).map_err(|_| corrupt("transcript_offset"))
+        };
+        let changed = self
+            .connection
             .execute(
                 SAVE,
                 params![
                     session.as_str(),
-                    offset,
-                    state.progress.calls_since_save,
-                    state.progress.reminders,
+                    offset(next)?,
+                    next.progress.calls_since_save,
+                    next.progress.reminders,
                     now.unix_seconds(),
+                    offset(previous)?,
+                    previous.progress.calls_since_save,
+                    previous.progress.reminders,
                 ],
             )
-            .map(drop)
-            .map_err(storage)
+            .map_err(storage)?;
+        Ok(changed == 1)
     }
 
     fn prune(&self, older_than: Timestamp) -> Result<u64, AppError> {
@@ -75,5 +85,31 @@ impl SessionRepository for SqliteStore {
             .execute(PRUNE, [older_than.unix_seconds()])
             .map_err(storage)?;
         u64::try_from(deleted).map_err(|_| corrupt("deleted rows"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(offset: u64) -> SessionState {
+        SessionState {
+            offset,
+            progress: SessionProgress::default(),
+        }
+    }
+
+    #[test]
+    fn a_late_save_never_moves_the_cursor_back() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let session = SessionId::new("s1").unwrap();
+        let now = Timestamp::from_unix_seconds(1);
+        let start = store.load(&session).unwrap();
+        // Two hooks read the same state; the one that reached 45 saves first.
+        assert!(store.save(&session, &start, &at(45), now).unwrap());
+        assert!(!store.save(&session, &start, &at(30), now).unwrap());
+        assert_eq!(store.load(&session).unwrap().offset, 45);
+        assert!(store.save(&session, &at(45), &at(60), now).unwrap());
+        assert_eq!(store.load(&session).unwrap().offset, 60);
     }
 }

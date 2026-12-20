@@ -24,11 +24,12 @@ pub use autosave::{
     ReminderThreshold, SessionId, SessionProgress, ToolCall,
 };
 pub use backup::{
-    BackupDir, BackupKeep, BackupPolicy, DailyBackupName, backups_are_stale, expired_backups,
+    BackupDir, BackupKeep, BackupOwner, BackupPolicy, DailyBackupName, backups_are_stale,
+    expired_backups,
 };
 pub use credential::{
     Binding, Credential, CredentialKind, CredentialName, DEFAULT_SECRET_VARIABLE, EnvVarName, Host,
-    Port, SecretState, SecretValue, Username,
+    Port, SECRET_MAX_BYTES, SecretState, SecretValue, Username,
 };
 pub use error::{DomainError, Field, Reason};
 pub use exec_policy::refused_program;

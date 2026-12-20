@@ -2,7 +2,7 @@
 
 use rustymem_application::{
     AddMemory, AddMemoryInput, AppError, AppendMemory, ChangeMemoryStatus, EditMemory,
-    EditMemoryInput, ListInput, MemoryQueries, Search, SearchInput, StatusChange,
+    EditMemoryInput, ListInput, MemoryQueries, Search, SearchInput, SearchScope, StatusChange,
 };
 
 use super::{Services, text_or_stdin};
@@ -18,7 +18,12 @@ pub(super) fn find(
     limit: Option<u32>,
     json: bool,
 ) -> Result<String, AppError> {
-    let results = Search::new(services.search).run(&SearchInput { text, topic, limit })?;
+    let results = Search::new(services.search).run(&SearchInput {
+        text,
+        topic,
+        limit,
+        scope: SearchScope::Everything,
+    })?;
     if json {
         views::json(&ResultsView::from(&results))
     } else {
@@ -32,7 +37,8 @@ pub(super) fn show(
     names: &[String],
     json: bool,
 ) -> Result<String, AppError> {
-    let memories = MemoryQueries::new(services.memories, services.clock).show(names)?;
+    let memories =
+        MemoryQueries::new(services.memories, services.clock).show(names, services.work)?;
     if json {
         views::json(&memories.iter().map(MemoryView::from).collect::<Vec<_>>())
     } else {
@@ -77,7 +83,10 @@ pub(super) fn add(services: &Services<'_>, args: &AddArgs) -> Result<String, App
         services.clock,
     )
     .execute(&input)?;
-    Ok(messages::saved("saved", memory.name.as_str()))
+    Ok(messages::saved(
+        messages::Done::MemorySaved,
+        memory.name.as_str(),
+    ))
 }
 
 /// `edit`: changed fields of a memory.
@@ -102,14 +111,20 @@ pub(super) fn edit(services: &Services<'_>, args: &EditArgs) -> Result<String, A
         services.clock,
     )
     .execute(&input)?;
-    Ok(messages::saved("updated", memory.name.as_str()))
+    Ok(messages::saved(
+        messages::Done::MemoryUpdated,
+        memory.name.as_str(),
+    ))
 }
 
 /// `append`: a paragraph at the end of a memory.
 pub(super) fn append(services: &Services<'_>, name: &str, text: &str) -> Result<String, AppError> {
     let memory = AppendMemory::new(services.memories, services.work, services.clock)
         .execute(name, &text_or_stdin(text)?)?;
-    Ok(messages::saved("appended", memory.name.as_str()))
+    Ok(messages::saved(
+        messages::Done::MemoryAppended,
+        memory.name.as_str(),
+    ))
 }
 
 /// `rm`: archive, or purge for good.
@@ -122,7 +137,11 @@ pub(super) fn remove(services: &Services<'_>, name: &str, purge: bool) -> Result
     ChangeMemoryStatus::new(services.memories, services.work, services.clock)
         .execute(name, change)?;
     Ok(messages::saved(
-        if purge { "purged" } else { "archived" },
+        if purge {
+            messages::Done::MemoryPurged
+        } else {
+            messages::Done::MemoryArchived
+        },
         name,
     ))
 }
@@ -131,5 +150,5 @@ pub(super) fn remove(services: &Services<'_>, name: &str, purge: bool) -> Result
 pub(super) fn restore(services: &Services<'_>, name: &str) -> Result<String, AppError> {
     ChangeMemoryStatus::new(services.memories, services.work, services.clock)
         .execute(name, StatusChange::Restore)?;
-    Ok(messages::saved("restored", name))
+    Ok(messages::saved(messages::Done::MemoryRestored, name))
 }

@@ -4,23 +4,34 @@ use rustymem_domain::{RevealConfirm, SecretAction, SecretRequest, SettingKey, Se
 
 use crate::credentials::SecretGate;
 use crate::error::AppError;
-use crate::ports::SettingsRepository;
+use crate::ports::{SettingsRepository, UnitOfWork};
+use crate::transaction::in_transaction;
 
 /// Validates and saves one setting; a change that weakens a rule needs an approval.
 pub struct ChangeSetting<'a> {
     settings: &'a dyn SettingsRepository,
     gate: &'a SecretGate<'a>,
+    work: &'a dyn UnitOfWork,
 }
 
 impl<'a> ChangeSetting<'a> {
     /// Wires the use case.
     #[must_use]
-    pub fn new(settings: &'a dyn SettingsRepository, gate: &'a SecretGate<'a>) -> Self {
-        Self { settings, gate }
+    pub fn new(
+        settings: &'a dyn SettingsRepository,
+        gate: &'a SecretGate<'a>,
+        work: &'a dyn UnitOfWork,
+    ) -> Self {
+        Self {
+            settings,
+            gate,
+            work,
+        }
     }
 
     /// Parses the key and value, asks first when the change weakens a rule (approvals off,
-    /// `cred exec` back on, a longer approval window), then saves.
+    /// `cred exec` back on, a longer approval window), then saves only if the settings are
+    /// still the ones the decision was made on.
     pub fn execute(&self, key: &str, value: &str) -> Result<Settings, AppError> {
         let key = SettingKey::parse(key)?;
         let current = self.settings.load()?;
@@ -32,7 +43,12 @@ impl<'a> ChangeSetting<'a> {
                 command: None,
             })?;
         }
-        self.settings.store(key, &changed)?;
+        in_transaction(self.work, || {
+            if self.settings.load()? != current {
+                return Err(AppError::Conflict);
+            }
+            self.settings.store(key, &changed)
+        })?;
         Ok(changed)
     }
 }
@@ -63,7 +79,7 @@ mod tests {
     fn turning_approvals_on_needs_no_approval() {
         let world = GateWorld::new(Approval::Denied);
         let gate = world.gate();
-        ChangeSetting::new(&world, &gate)
+        ChangeSetting::new(&world, &gate, &world)
             .execute("reveal-confirm", "on")
             .unwrap();
         assert_eq!(world.settings.borrow().reveal_confirm, RevealConfirm::On);
@@ -74,7 +90,7 @@ mod tests {
     fn turning_approvals_off_needs_a_yes() {
         let refused = GateWorld::confirming(Approval::Denied);
         let gate = refused.gate();
-        let result = ChangeSetting::new(&refused, &gate).execute("reveal-confirm", "off");
+        let result = ChangeSetting::new(&refused, &gate, &refused).execute("reveal-confirm", "off");
         assert!(matches!(
             result,
             Err(AppError::NotApproved(Refusal::Denied))
@@ -83,10 +99,26 @@ mod tests {
 
         let allowed = GateWorld::confirming(Approval::Granted);
         let gate = allowed.gate();
-        ChangeSetting::new(&allowed, &gate)
+        ChangeSetting::new(&allowed, &gate, &allowed)
             .execute("reveal-confirm", "off")
             .unwrap();
         assert_eq!(allowed.settings.borrow().reveal_confirm, RevealConfirm::Off);
         assert_eq!(allowed.outcomes(), ["approved"]);
+    }
+
+    #[test]
+    fn settings_changed_while_the_owner_decided_are_a_conflict() {
+        let world = GateWorld::new(Approval::Granted);
+        let gate = world.gate();
+        let other = world
+            .settings
+            .borrow()
+            .with(SettingKey::Exec, "off")
+            .unwrap();
+        *world.meanwhile.borrow_mut() = Some(other);
+        let raced = ChangeSetting::new(&world, &gate, &world).execute("approval-window", "5");
+        assert!(matches!(raced, Err(AppError::Conflict)));
+        assert!(!world.settings.borrow().exec);
+        assert_eq!(world.settings.borrow().approval_window.minutes(), 0);
     }
 }

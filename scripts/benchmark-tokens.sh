@@ -7,6 +7,9 @@
 set -eu
 
 RUSTYMEM=${1:-rustymem}
+# Only the throwaway databases below: an inherited agent socket, database or test keychain
+# would send the writes elsewhere.
+unset RUSTYMEM_AGENT RUSTYMEM_CALLER RUSTYMEM_DB RUSTYMEM_TEST_VAULT
 TOPICS=16
 PINNED=8
 WORK=$(mktemp -d)

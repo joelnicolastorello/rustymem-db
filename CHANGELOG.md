@@ -1,5 +1,98 @@
 # Changelog
 
+## Unreleased
+
+Decision 0027, from a third review of the 0026 fixes. Schema still 8.
+
+- Fixed (isolation): `RUSTYMEM_TEST_VAULT` is refused by release builds and together with
+  `RUSTYMEM_AGENT`, so a test or the benchmark run with an inherited agent socket can no longer
+  write to the real database; the tests and the benchmark drop every inherited `RUSTYMEM_*`.
+- Fixed (data safety): `migrate import` checks the image's columns, rows and both search
+  indexes and that its secrets are exactly the bundle's, then replaces the rows in one
+  transaction with the keychain writes, instead of swapping the file. With `--replace`, a write
+  after the safety copy stops it. The restored settings never weaken `reveal-confirm`, `exec`,
+  `approval-window` or `backup-dir`; the result lists what was kept.
+- Fixed: `migrate export` fails when the database changes between reading the secrets and the
+  snapshot.
+- Fixed: an assistant's change decided on a missing credential conflicts when one appears; a
+  remembered approval is stored only if the credential is unchanged, for the shorter window.
+- Fixed: the approval question shows argument boundaries, a cut command also in the macOS
+  prompt, the concrete change of a `manage` request and how long a remembered approval lasts.
+- Fixed: a sealed database whose seal key cannot be read is "cannot be checked" (handled like a
+  broken seal, credential and settings writes refused) instead of "unavailable".
+- Fixed: `cred handover` counts a secret as received only on the new build's `received NAME
+  BYTES` line (hidden `cred receive`); a final line break survives the handover and the bundle;
+  exit 7 lists `pending NAME` and the rekey script moves exactly those.
+- Fixed: the agent relays output as bytes in size-limited chunks, turns a relay failure into exit
+  code 1, serves at most 16 connections and waits 30 seconds for a request.
+- Changed: daily backups go to `<backup-dir>/db-<id>/`, per database; copies directly in the
+  folder are left alone. Dates in names must be real dates.
+- Fixed: a database of a newer schema is refused before its file or journal mode is changed;
+  `show` counts its reads in one transaction (a name asked twice counts once); `import`
+  skips every file of a name used twice in the same import, also in `--dry-run`; `find` breaks
+  rank ties by name and skips the any-word retry for one useful word; the autosave reader waits
+  for a pending tool result and reports lost save races; the MCP index omits credential-only
+  topics and counts; `doctor` measures long memories in SQL; the file-size architecture test
+  counts code after test helpers; one transaction closing serves the unit of work and the seal.
+- Fixed: the `cred exec` refusal text promised the secret is never shown; it now says the
+  program gets it whole and only literal matches are masked.
+
+Decision 0026, from the review of 0.8.2. Schema 8.
+
+- Fixed (data loss): `cred rm` deleted the keychain secret of the same name even when its row
+  had none, so removing metadata in a second database deleted the first one's secret. It now
+  deletes only a secret its row says is stored.
+- Fixed (data loss): `doctor` wrote and deleted `rustymem-doctor-probe` in the credentials'
+  keychain service. It now uses a service of its own, a name unique to the run, and refuses an
+  entry that already exists.
+- Fixed (data loss): `cred handover` keeps a copy of each secret in a service of its own until
+  the new build holds it and puts it back if the move fails; it exits 7 naming what it left
+  (was 0). `rekey-keychain-macos.sh` accepts 0 or 7. A full handover with nothing to move
+  still asks, and releases the seal only when there is one.
+- Fixed: `migrate export` wrote a bundle without the secrets missing from the keychain; it now
+  fails, and also when credentials change while it runs.
+- Fixed: remembered approvals outlived their credential. Schema 8 drops them when the
+  credential is deleted or changed or `approval-window` changes; an approval whose log entry
+  fails is not remembered, and a restored image brings none.
+- Fixed: a database whose creation was cut short came back as an old one with approvals off.
+  All migrations run in one transaction under the write lock; a newer schema is refused.
+- Fixed: the seal was updated after the command, with its errors ignored. Credential, settings
+  and restore writes now seal in the same transaction and fail when the seal cannot be written.
+- Fixed: through `rustymem agent` an assistant could change where a stored secret goes (host,
+  port, user, kind, a new secret, binding it) without you. That now asks you (`manage`).
+- Fixed: `cred add --secret-stdin` through the agent echoed a secret typed at a terminal; the
+  client now reads it without echo. Standard input of a forwarded command is decided from the
+  parsed command, so `-b -` and `append NAME -` get it; `-` with an empty input is an error
+  instead of an empty body or an empty paragraph.
+- Fixed: `rustymem agent` removed whatever was at the socket path when nobody answered; it now
+  removes only a dead socket and refuses a file or a link.
+- Fixed: `migrate import` replaced the database before checking it; the image is now migrated
+  and checked on a copy (tables, views, triggers, foreign keys, FTS), secrets are stored with a
+  journal and given back if the restore fails, and a database with described topics or changed
+  settings is not taken as empty.
+- Fixed: when the database commit failed, the keychain kept the new value or lost the deleted
+  one; both are now put back, and a failed commit no longer leaves the transaction open.
+- Fixed: `cred bind`, `cred pin` and `config set` could write an old copy over a change made
+  while they asked you or scanned the host; they now fail with a conflict. Handing out a secret
+  checks that the credential did not change while you were asked.
+- Fixed: two backups could share one name; a copy is now published with a hard link that fails
+  when the name is taken.
+- Fixed: a late hook could move the session's transcript position back, and a failed memory
+  save reset the autosave count; saves now count only with a successful tool result.
+- Fixed: an HTTP body over 16 MiB and standard input over 1 MiB were cut instead of refused.
+- Changed: the log of secret uses keeps the program (`cred exec`), the destination (`ssh`) or the
+  method and the URL without user, query or fragment (`http`), not every argument; the approval
+  dialog still shows the whole command.
+- Changed: `list` takes one filter at a time; the `--unused` help follows decision 0012.
+- Changed: `rustymem mcp` searches memories only, so credentials never decide which memories it
+  returns; the `find` limit applies to memories and credentials apart, as the help now says.
+- Changed: a secret read from the keychain is no longer trimmed; types that carry a secret as
+  text no longer derive `Debug`; write confirmations come from the message catalog.
+- Tests use a stand-in keychain in a temporary folder (`RUSTYMEM_TEST_VAULT`, debug builds only).
+- Docs: README (exit code 7, doctor, handover, export and import checks, short secrets are not
+  masked, the agent's `manage`), `docs/ARCHITECTURE.md` (which writes are transactions),
+  `docs/PENDING.md` (keychain namespace, search measurement).
+
 ## 0.8.2 (2026-12-19)
 
 - The plugin's skill is split in two: `save` (looking up and saving, about 540 tokens when it

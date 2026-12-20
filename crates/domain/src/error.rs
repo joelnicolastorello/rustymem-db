@@ -36,14 +36,23 @@ pub enum Field {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
     Empty,
-    TooLong { max: usize },
-    TooMany { max: usize },
+    TooLong {
+        max: usize,
+    },
+    TooMany {
+        max: usize,
+    },
     BadCharacter,
     MultiLine,
-    OutOfRange { min: u32, max: u32 },
+    OutOfRange {
+        min: u32,
+        max: u32,
+    },
     NotAbsolute,
     Unknown,
     Mismatch,
+    /// Another entry of the same input already uses this value.
+    Duplicate,
 }
 
 /// A value that broke a domain rule.

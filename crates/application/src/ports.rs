@@ -28,10 +28,14 @@ pub trait MemoryRepository {
     fn purge(&self, name: &MemoryName) -> Result<(), AppError>;
     /// Lists the summaries that match a filter, ordered by topic and name.
     fn summaries(&self, filter: &MemoryFilter) -> Result<Vec<MemorySummary>, AppError>;
-    /// Counts one read of each memory at a moment; a name that does not exist is ignored.
-    fn record_reads(&self, names: &[MemoryName], at: Timestamp) -> Result<(), AppError>;
+    /// Counts one read of each memory at a moment and returns how many rows it counted; a name
+    /// that does not exist counts nothing.
+    fn record_reads(&self, names: &[MemoryName], at: Timestamp) -> Result<usize, AppError>;
     /// Every memory with its body, for export.
     fn all(&self) -> Result<Vec<Memory>, AppError>;
+    /// Active memories whose body is longer than `bytes`, longest first, with their length;
+    /// bodies are not loaded.
+    fn longer_than(&self, bytes: usize) -> Result<Vec<(MemoryName, usize)>, AppError>;
 }
 
 /// Stored topics.
@@ -168,8 +172,9 @@ pub trait SecretReceiver {
 /// Asks the person at the computer whether a secret may be handed out.
 pub trait Approver {
     /// Asks once; a refusal, a timeout or a closed question is `Denied`, and no way to ask at
-    /// all is `Unavailable`.
-    fn ask(&self, request: &SecretRequest) -> Approval;
+    /// all is `Unavailable`. `reuse_minutes` above 0 says the approval will also cover the same
+    /// use of the same credential for that many minutes, and the question must say so.
+    fn ask(&self, request: &SecretRequest, reuse_minutes: u32) -> Approval;
 }
 
 /// The local log of requests for secrets; it never holds a secret.
@@ -198,13 +203,15 @@ pub trait SettingsRepository {
 pub trait SessionRepository {
     /// State of a session; the default one when it is new.
     fn load(&self, session: &SessionId) -> Result<SessionState, AppError>;
-    /// Saves the state of a session.
+    /// Saves the state of a session only if it is still `previous`; `false` when another run
+    /// saved first, so the caller reads again instead of moving the session back.
     fn save(
         &self,
         session: &SessionId,
-        state: &SessionState,
+        previous: &SessionState,
+        next: &SessionState,
         now: Timestamp,
-    ) -> Result<(), AppError>;
+    ) -> Result<bool, AppError>;
     /// Deletes sessions untouched since a moment; returns how many.
     fn prune(&self, older_than: Timestamp) -> Result<u64, AppError>;
 }
@@ -234,11 +241,19 @@ pub trait MemorySink {
 pub trait DatabaseBackup {
     /// Writes a copy to a new file, creating its folder; an existing file fails with `AlreadyExists`.
     fn copy_to(&self, file: &Path) -> Result<(), AppError>;
-    /// A consistent copy of the whole database, as the bytes of a database file.
+    /// A consistent copy of the whole database, as the bytes of a database file; outside any
+    /// transaction.
     fn snapshot(&self) -> Result<Vec<u8>, AppError>;
-    /// Replaces the contents of the open database with an image, after checking that the image
-    /// is sound and not from a newer schema, and upgrades an older schema; a bad image fails
-    /// with `Bundle(DatabaseImage)` before anything changes.
+    /// Checks an image without changing anything and returns the credentials it marks as having
+    /// a stored secret; a bad image fails with `Bundle(DatabaseImage)`.
+    fn inspect(&self, image: &[u8]) -> Result<Vec<CredentialName>, AppError>;
+    /// A mark that changes whenever another process commits a write; two equal marks mean
+    /// nobody else wrote in between.
+    fn change_mark(&self) -> Result<i64, AppError>;
+    /// Replaces every row of the open database with the rows of a checked image, upgraded to
+    /// this schema, inside the caller's transaction (or one of its own); remembered approvals
+    /// and seals of the image are dropped. A bad image fails with `Bundle(DatabaseImage)` and
+    /// changes nothing.
     fn restore(&self, image: &[u8]) -> Result<(), AppError>;
 }
 

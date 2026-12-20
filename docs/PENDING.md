@@ -19,8 +19,30 @@ why things are the way they are.
   the Secret Service while `allowAllUnixSockets` is on, and try the agent on a Linux desktop
   (tried only in an LXC container, 2026-12-19). One of five `rustymem ssh` runs through the macOS
   agent was refused by the server once and never again.
-- `cred handover` stores back a secret the new build could not take; if that store fails too,
-  the secret is gone (never seen; the error names it).
+- A keychain namespace per database (decisions 0026 and 0027). Every installation shares the service
+  `rustymem-db`, so two databases of one user see the same secrets; `cred rm` and `doctor` no
+  longer delete what they do not own, but a second database can still read or overwrite a
+  secret of the same name. Plan: the namespace in a database row, the sender of `cred handover`
+  passing it to the receiver explicitly, and a bridge that reads the old service for one
+  release. Needs a try on the real macOS keychain with the rekey script before it ships.
+- Search speed with many matches: sorting by BM25 uses a temporary structure (about 3 ms with
+  10,000 matching memories in the 0.8.2 review). Measure frequent and rare prefixes, selective
+  topics, archived memories and the any-word fallback on real data before adding prefix indexes
+  or changing the ranking (decision 0026).
+- A total limit for `find` across memories and credentials, with a fair split; today the limit
+  applies to each kind apart, as the help says, and ties are broken by name.
+- Keychain writes are undone by hand when the commit fails (decision 0026); a crash between the
+  keychain write and the commit still leaves the keychain ahead of the database, and between a
+  failed commit and the put-back another process can store a newer value that the put-back
+  overwrites (decision 0027, finding 7). Versioned entries with the current one committed in
+  SQLite, and a journal of pending changes replayed at start, would close both.
+- Strict mode (`exec off`) by default for new installations (decision 0027, finding 15): waits
+  for the owner's decision, since it changes how every current user works.
+- `doctor` still coordinates its queries in the presentation layer; a diagnosis query in the
+  application would hold its rules (decision 0027, finding 24).
+- Compare FTS5's `rank` with the current BM25 weights on real data (decision 0027).
+- Daily backups made before this release sit directly in the backup folder and are no longer
+  pruned; delete them by hand once the per-database folder holds enough copies.
 - Windows: Windows Hello for approvals (`UserConsentVerifier`) and secrets encrypted with a
   Hello-protected key (`KeyCredentialManager`), no administrator needed; a named pipe for the agent.
 - Linux: polkit for approvals when its policy file is installed.
@@ -52,14 +74,15 @@ why things are the way they are.
   together; the database then looks never sealed and only `doctor` says so (decision 0025).
 - Without pins, `rustymem ssh` trusts a host key the first time it sees the host
   (`accept-new`). The askpass channel needs OpenSSH 8.4 or later (`SSH_ASKPASS_REQUIRE`).
-- `cred handover` exits 0 when it leaves secrets behind; the install scripts read its report
-  (0.8.1). Why macOS refused the installed 0.7.0 build the deletion of its own items is not
+- `cred handover` exits 7 when it leaves secrets behind (decision 0026); install scripts
+  older than this release read only its report. Why macOS refused the installed 0.7.0 build the deletion of its own items is not
   known; the items had been created by the build in `target/release`, before it was copied.
 - Each local reinstall costs two approvals on macOS: one for `cred handover`, one for
   `cred seal`.
 - The hardened runtime that keeps `DYLD_INSERT_LIBRARIES` out of rustymem applies to macOS builds
   signed from 0.6.0 on; Touch ID works under it (tried on 2026-12-18).
-- `cred exec` hides the secret only as it is: a program told to print it reversed or encoded
+- `cred exec` does not hide secrets of one to three bytes (decision 0020), and hides the others
+  only as they are: a program told to print it reversed or encoded
   leaks it, and so can an allowed program with a shell escape (psql's `\!`, an ssh
   `ProxyCommand`). The refused-program list is a speed bump, not a sandbox (decision 0020).
 - On macOS any program of the user can delete rustymem's keychain items without a prompt; it

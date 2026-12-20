@@ -1,16 +1,20 @@
 //! Use case: bind a credential to its destination, or let `cred exec` use it again.
 
-use rustymem_domain::{Binding, Credential, CredentialName, SecretAction, SecretRequest};
+use rustymem_domain::{
+    Binding, Credential, CredentialName, SecretAction, SecretRequest, SecretState,
+};
 
 use super::{SecretGate, find_existing};
 use crate::error::AppError;
-use crate::ports::{Clock, CredentialRepository};
+use crate::ports::{Clock, CredentialRepository, UnitOfWork};
+use crate::transaction::in_transaction;
 
 /// Turns the binding of one credential on or off (decision 0022).
 pub struct BindCredential<'a> {
     credentials: &'a dyn CredentialRepository,
     gate: &'a SecretGate<'a>,
     clock: &'a dyn Clock,
+    work: &'a dyn UnitOfWork,
 }
 
 impl<'a> BindCredential<'a> {
@@ -20,35 +24,61 @@ impl<'a> BindCredential<'a> {
         credentials: &'a dyn CredentialRepository,
         gate: &'a SecretGate<'a>,
         clock: &'a dyn Clock,
+        work: &'a dyn UnitOfWork,
     ) -> Self {
         Self {
             credentials,
             gate,
             clock,
+            work,
         }
     }
 
-    /// Binding needs a stored host and asks nobody; unbinding always asks the owner, so an
-    /// assistant cannot free a secret it was kept away from.
-    pub fn execute(&self, name: &str, binding: Binding) -> Result<Credential, AppError> {
-        let mut credential = find_existing(self.credentials, &CredentialName::new(name)?)?;
-        if credential.binding == binding {
-            return Ok(credential);
+    /// Binding needs a stored host and asks nobody, except an assistant binding a credential
+    /// that has a secret (it would choose where the secret goes); unbinding always asks the
+    /// owner, so an assistant cannot free a secret it was kept away from. The owner is asked
+    /// outside the transaction; the write then refuses a credential changed meanwhile.
+    pub fn execute(
+        &self,
+        name: &str,
+        binding: Binding,
+        from_agent: bool,
+    ) -> Result<Credential, AppError> {
+        let name = CredentialName::new(name)?;
+        let decided = find_existing(self.credentials, &name)?;
+        if decided.binding == binding {
+            return Ok(decided);
         }
-        match binding {
-            Binding::Bound => credential.bind()?,
-            Binding::Open => {
-                self.gate.admit(SecretRequest {
-                    action: SecretAction::Unbind,
-                    credential: Some(credential.name.clone()),
-                    command: None,
-                })?;
-                credential.binding = Binding::Open;
+        let asks =
+            binding == Binding::Open || (from_agent && decided.secret == SecretState::Stored);
+        if asks {
+            self.gate.admit(SecretRequest {
+                action: request_action(binding),
+                credential: Some(name.clone()),
+                command: None,
+            })?;
+        }
+        in_transaction(self.work, || {
+            let mut credential = find_existing(self.credentials, &name)?;
+            if credential != decided {
+                return Err(AppError::Conflict);
             }
-        }
-        credential.updated = self.clock.now();
-        self.credentials.upsert(&credential)?;
-        Ok(credential)
+            match binding {
+                Binding::Bound => credential.bind()?,
+                Binding::Open => credential.binding = Binding::Open,
+            }
+            credential.updated = self.clock.now();
+            self.credentials.upsert(&credential)?;
+            Ok(credential)
+        })
+    }
+}
+
+/// What the owner is asked about: freeing the secret, or an assistant binding it.
+fn request_action(binding: Binding) -> SecretAction {
+    match binding {
+        Binding::Open => SecretAction::Unbind,
+        Binding::Bound => SecretAction::Manage,
     }
 }
 
@@ -65,14 +95,18 @@ mod tests {
         let shelf = Shelf::with_host(Some("10.0.0.5"));
         let world = GateWorld::confirming(Approval::Denied);
         let gate = world.gate();
-        let bound = BindCredential::new(&shelf, &gate, &world)
-            .execute("box", Binding::Bound)
+        let bound = BindCredential::new(&shelf, &gate, &world, &shelf)
+            .execute("box", Binding::Bound, false)
             .unwrap();
         assert_eq!(bound.binding, Binding::Bound);
         assert_eq!(shelf.stored().binding, Binding::Bound);
         assert_eq!(world.asked.get(), 0);
         let hostless = Shelf::with_host(None);
-        let refused = BindCredential::new(&hostless, &gate, &world).execute("box", Binding::Bound);
+        let refused = BindCredential::new(&hostless, &gate, &world, &hostless).execute(
+            "box",
+            Binding::Bound,
+            false,
+        );
         assert!(matches!(refused, Err(AppError::Invalid(_))));
     }
 
@@ -81,7 +115,8 @@ mod tests {
         let shelf = Shelf::bound();
         let world = GateWorld::new(Approval::Denied);
         let gate = world.gate();
-        let refused = BindCredential::new(&shelf, &gate, &world).execute("box", Binding::Open);
+        let refused =
+            BindCredential::new(&shelf, &gate, &world, &shelf).execute("box", Binding::Open, false);
         assert!(matches!(
             refused,
             Err(AppError::NotApproved(Refusal::Denied))
@@ -90,9 +125,37 @@ mod tests {
         assert_eq!(world.outcomes(), ["denied"]);
         let yes = GateWorld::new(Approval::Granted);
         let gate = yes.gate();
-        BindCredential::new(&shelf, &gate, &yes)
-            .execute("box", Binding::Open)
+        BindCredential::new(&shelf, &gate, &yes, &shelf)
+            .execute("box", Binding::Open, false)
             .unwrap();
+        assert_eq!(shelf.stored().binding, Binding::Open);
+    }
+
+    #[test]
+    fn an_assistant_binding_a_stored_secret_needs_the_owner() {
+        let shelf = Shelf::with_host(Some("10.0.0.5"));
+        let world = GateWorld::new(Approval::Denied);
+        let gate = world.gate();
+        let refused =
+            BindCredential::new(&shelf, &gate, &world, &shelf).execute("box", Binding::Bound, true);
+        assert!(matches!(refused, Err(AppError::NotApproved(_))));
+        assert_eq!(shelf.stored().binding, Binding::Open);
+        assert_eq!(world.outcomes(), ["denied"]);
+    }
+
+    #[test]
+    fn a_credential_changed_after_the_decision_is_not_overwritten() {
+        let shelf = Shelf::with_host(Some("10.0.0.5"));
+        shelf.raced.set(true);
+        let world = GateWorld::new(Approval::Granted);
+        let gate = world.gate();
+        let raced = BindCredential::new(&shelf, &gate, &world, &shelf).execute(
+            "box",
+            Binding::Bound,
+            false,
+        );
+        assert!(matches!(raced, Err(AppError::Conflict)));
+        assert_eq!(shelf.stored().note.unwrap().as_str(), "changed");
         assert_eq!(shelf.stored().binding, Binding::Open);
     }
 }

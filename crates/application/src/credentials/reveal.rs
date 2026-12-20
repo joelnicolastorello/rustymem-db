@@ -1,7 +1,7 @@
 //! Use case: hand out one secret, through the gate.
 
 use rustymem_domain::{
-    CommandLine, CredentialName, SecretAction, SecretRequest, SecretState, SecretValue,
+    CommandLine, Credential, CredentialName, SecretAction, SecretRequest, SecretState, SecretValue,
 };
 
 use super::SecretGate;
@@ -38,53 +38,65 @@ impl<'a> RevealSecret<'a> {
         if screen == Screen::Captured {
             return Err(AppError::NotApproved(Refusal::NotTerminal));
         }
-        self.release(name, SecretAction::Reveal, None)
+        let credential = find_existing(self.credentials, &CredentialName::new(name)?)?;
+        self.release(&credential, SecretAction::Reveal, None)
     }
 
     /// The secret for `cred exec`, naming the command in the question and the log.
     pub(crate) fn for_command(
         &self,
-        name: &str,
+        credential: &Credential,
         command: CommandLine,
     ) -> Result<SecretValue, AppError> {
-        self.release(name, SecretAction::Exec, Some(command))
+        self.release(credential, SecretAction::Exec, Some(command))
     }
 
     /// The secret for `rustymem ssh`, naming the login and command in the question and the log.
     pub(crate) fn for_ssh(
         &self,
-        name: &str,
+        credential: &Credential,
         command: CommandLine,
     ) -> Result<SecretValue, AppError> {
-        self.release(name, SecretAction::Ssh, Some(command))
+        self.release(credential, SecretAction::Ssh, Some(command))
     }
 
     /// The secret for `rustymem http`, naming the method and URL in the question and the log.
     pub(crate) fn for_http(
         &self,
-        name: &str,
+        credential: &Credential,
         command: CommandLine,
     ) -> Result<SecretValue, AppError> {
-        self.release(name, SecretAction::Http, Some(command))
+        self.release(credential, SecretAction::Http, Some(command))
     }
 
     // Checks that a secret is stored before asking, so nobody approves a request that cannot
-    // succeed, then asks and reads it.
+    // succeed, then asks; a credential changed while the owner decided (another destination,
+    // binding or secret) is a conflict, not the secret.
     fn release(
         &self,
-        name: &str,
+        credential: &Credential,
         action: SecretAction,
         command: Option<CommandLine>,
     ) -> Result<SecretValue, AppError> {
-        let credential = find_existing(self.credentials, &CredentialName::new(name)?)?;
         if credential.secret == SecretState::Absent {
             return Err(missing(&credential.name));
         }
-        self.gate.admit(SecretRequest {
-            action,
-            credential: Some(credential.name.clone()),
-            command,
-        })?;
+        let unchanged = || {
+            if self.credentials.find(&credential.name)?.as_ref() == Some(credential) {
+                Ok(())
+            } else {
+                Err(AppError::Conflict)
+            }
+        };
+        self.gate.admit_while(
+            SecretRequest {
+                action,
+                credential: Some(credential.name.clone()),
+                command,
+            },
+            &unchanged,
+        )?;
+        unchanged()?;
         self.secrets
             .read(&credential.name)?
             .ok_or_else(|| missing(&credential.name))

@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use rustymem_domain::{
-    Body, Description, DomainError, Memory, MemoryKind, MemoryName, Pin, Status, Timestamp,
-    TopicName,
+    Body, Description, DomainError, Field, Memory, MemoryKind, MemoryName, Pin, Reason, Status,
+    Timestamp, TopicName,
 };
 
 use crate::error::AppError;
@@ -80,16 +80,17 @@ impl<'a> ImportMemories<'a> {
             .collect();
         let now = self.clock.now();
         let mut report = ImportReport::default();
-        let mut valid = Vec::new();
+        let mut built = Vec::new();
         for raw in self.source.read_dir(&input.dir)? {
             match build(&raw, &lookup, &default_topic, now) {
-                Ok(memory) => valid.push(memory),
+                Ok(memory) => built.push((raw.file.clone(), memory)),
                 Err(error) => report.skipped.push(Skipped {
                     file: raw.file.clone(),
                     error,
                 }),
             }
         }
+        let valid = without_duplicates(built, &mut report);
         if input.dry_run {
             for memory in &valid {
                 let stored = self.memories.find(&memory.name)?.is_some();
@@ -129,6 +130,27 @@ impl<'a> ImportMemories<'a> {
         }
         Ok(())
     }
+}
+
+/// The memories whose name no other file of the import uses; every file of a shared name is
+/// skipped, so the dry run and the import follow the same plan and none wins by file order.
+fn without_duplicates(built: Vec<(String, Memory)>, report: &mut ImportReport) -> Vec<Memory> {
+    let mut uses: HashMap<MemoryName, u32> = HashMap::new();
+    for (_, memory) in &built {
+        *uses.entry(memory.name.clone()).or_default() += 1;
+    }
+    let mut valid = Vec::new();
+    for (file, memory) in built {
+        if uses.get(&memory.name).copied().unwrap_or(0) > 1 {
+            report.skipped.push(Skipped {
+                file,
+                error: DomainError::new(Field::MemoryName, Reason::Duplicate),
+            });
+        } else {
+            valid.push(memory);
+        }
+    }
+    valid
 }
 
 /// Adds one memory to the right counter.

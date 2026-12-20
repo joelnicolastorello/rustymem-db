@@ -54,18 +54,18 @@ impl<'a> SshWithSecret<'a> {
         if input.only_bound && credential.binding != Binding::Bound {
             return Err(AppError::NotApproved(Refusal::Unbound));
         }
-        let Some(host) = credential.host else {
+        let Some(host) = credential.host.clone() else {
             return Err(DomainError::new(Field::Host, Reason::Empty).into());
         };
         let target = SshTarget {
             host,
             port: credential.port,
-            username: credential.username,
-            host_keys: credential.host_keys,
+            username: credential.username.clone(),
+            host_keys: credential.host_keys.clone(),
         };
         let label = shown(&target, &input.command);
         let secret = RevealSecret::new(self.credentials, self.secrets, self.gate)
-            .for_ssh(&input.name, label)?;
+            .for_ssh(&credential, label)?;
         self.connector.run(&target, &input.command, &secret)
     }
 }
@@ -140,7 +140,10 @@ mod tests {
         let logged = world.log.borrow();
         assert_eq!(logged[0].request.action.as_str(), "ssh");
         let command = logged[0].request.command.as_ref().unwrap();
-        assert_eq!(command.as_str(), "ssh root@10.0.0.5:2222 uptime -p");
+        assert_eq!(
+            command.as_str(),
+            "ssh root@10.0.0.5:2222 [2 more words not logged]"
+        );
     }
 
     #[test]

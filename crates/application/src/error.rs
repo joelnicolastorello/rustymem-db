@@ -23,6 +23,9 @@ pub enum BundleFailure {
     /// A wrong passphrase and a damaged file look the same on purpose.
     WrongPassphraseOrDamaged,
     DatabaseImage,
+    /// The bundle's secrets and the credentials its database marks as stored do not match one
+    /// to one (a name repeated, missing or extra).
+    SecretsMismatch,
 }
 
 /// Expected failures of the use cases; each variant is an error code.
@@ -46,6 +49,17 @@ pub enum AppError {
     Bundle(BundleFailure),
     #[error("secret not handed out: {0:?}")]
     NotApproved(Refusal),
+    /// Credentials marked as having a secret whose secret the keychain did not give back;
+    /// nothing was written as if it were complete.
+    #[error("secrets missing from the secret store: {names:?}")]
+    SecretsMissing { names: Vec<String> },
+    /// Another command changed what this one decided on (a lost update was refused); running it
+    /// again decides on the new state.
+    #[error("changed by another command meanwhile")]
+    Conflict,
+    /// `cred handover` moved `moved` secrets and left these with this build; the seal stays.
+    #[error("handover incomplete: {left:?} left with this build")]
+    HandoverIncomplete { moved: usize, left: Vec<String> },
 }
 
 /// Why a secret was not handed out while approvals are on.

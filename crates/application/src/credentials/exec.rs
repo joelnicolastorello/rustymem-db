@@ -71,7 +71,7 @@ impl<'a> ExecWithSecret<'a> {
         }
         let label = CommandLine::from_parts(shown.iter().map(String::as_str));
         let secret = RevealSecret::new(self.credentials, self.secrets, self.gate)
-            .for_command(&input.name, label)?;
+            .for_command(&credential, label)?;
         self.programs.run(program, args, &delivery, &secret)
     }
 }
@@ -194,7 +194,7 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .as_str(),
-            "tool --flag"
+            "tool [1 more words not logged]"
         );
         assert_eq!(code, 7);
         assert_eq!(

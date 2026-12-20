@@ -22,7 +22,10 @@ cargo-deny, cargo-audit, cargo-machete and the docs. A pull request is ready whe
 ignoring it. The toolchain is pinned in `rust-toolchain.toml`.
 
 The tests never touch your real memory or your real keychain: each one uses a throwaway database,
-and every command-line test runs with `RUSTYMEM_APPROVAL=none`, so no test ever opens a dialog.
+and every command-line test runs with `RUSTYMEM_APPROVAL=none`, so no test ever opens a dialog,
+and with `RUSTYMEM_TEST_VAULT` set to a temporary folder, where a debug build keeps its "keychain"
+(one file per entry). Release builds ignore that variable. A new test that starts `rustymem`
+must set it too.
 The dialog adapters are tested with stand-in programs (`sh`, `osascript` and PowerShell scripts
 that show nothing).
 

@@ -6,8 +6,10 @@
     reason = "a failing step must stop the test loudly"
 )]
 
+mod common;
+
 use std::io::Write;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
 /// A throwaway database.
 struct Sandbox {
@@ -22,11 +24,11 @@ impl Sandbox {
     }
 
     fn run(&self, args: &[&str], stdin: &str) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_rustymem"))
+        let mut child = common::rustymem()
             .args(args)
             .env("RUSTYMEM_DB", self.dir.path().join("memory.db"))
+            .env("RUSTYMEM_TEST_VAULT", self.dir.path().join("vault"))
             .env("RUSTYMEM_APPROVAL", "none")
-            .env_remove("RUSTYMEM_AGENT")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

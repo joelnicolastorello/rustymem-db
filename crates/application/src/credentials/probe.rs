@@ -1,4 +1,6 @@
-//! Round trip through the keychain, for `doctor`.
+//! Round trip through the keychain, for `doctor`. It runs on a vault of its own (a keychain
+//! service that holds no credential) under a name unique to the run, and deletes only the entry
+//! it made, so it can neither overwrite nor delete a credential's secret.
 
 use rustymem_domain::{CredentialName, SecretValue};
 
@@ -6,8 +8,8 @@ use crate::error::AppError;
 use crate::ports::{Clock, SecretVault};
 use crate::views::{KeychainProbe, ProbeStep};
 
-/// Credential name of the probe entry.
-const PROBE_NAME: &str = "rustymem-doctor-probe";
+/// Start of the probe entry's name; the process and the time make it unique to one run.
+const PROBE_PREFIX: &str = "doctor-probe";
 
 /// Stores, reads and deletes a throwaway secret.
 pub struct ProbeKeychain<'a> {
@@ -16,16 +18,31 @@ pub struct ProbeKeychain<'a> {
 }
 
 impl<'a> ProbeKeychain<'a> {
-    /// Wires the probe.
+    /// Wires the probe; `secrets` must be the diagnostic vault, never the credentials' one.
     #[must_use]
     pub fn new(secrets: &'a dyn SecretVault, clock: &'a dyn Clock) -> Self {
         Self { secrets, clock }
     }
 
-    /// Runs the round trip; the probe secret never leaves this method.
+    /// Runs the round trip; the probe secret never leaves this method. An entry that already
+    /// has the probe's name is left alone and reported.
     pub fn execute(&self) -> Result<KeychainProbe, AppError> {
-        let name = CredentialName::new(PROBE_NAME)?;
-        let secret = SecretValue::new(&format!("probe-{:x}", self.clock.now().unix_seconds()))?;
+        let seconds = self.clock.now().unix_seconds();
+        let name = CredentialName::new(&format!(
+            "{PROBE_PREFIX}-{}-{seconds:x}",
+            std::process::id()
+        ))?;
+        let secret = SecretValue::new(&format!("probe-{seconds:x}"))?;
+        match self.secrets.read(&name) {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                return Ok(KeychainProbe::Failed {
+                    step: ProbeStep::Store,
+                    detail: "an entry with the probe's name exists; it was left alone".to_owned(),
+                });
+            }
+            Err(error) => return Ok(failed(ProbeStep::Read, &error)),
+        }
         if let Err(error) = self.secrets.store(&name, &secret) {
             return Ok(failed(ProbeStep::Store, &error));
         }
@@ -88,6 +105,9 @@ mod tests {
             Ok(())
         }
         fn read(&self, _: &CredentialName) -> Result<Option<SecretValue>, AppError> {
+            if self.kept.borrow().is_none() {
+                return Ok(None);
+            }
             match self.fail_at {
                 Some(ProbeStep::Read) => Ok(None),
                 Some(ProbeStep::Match) => Ok(Some(SecretValue::new("other").unwrap())),
@@ -121,6 +141,54 @@ mod tests {
         let result = ProbeKeychain::new(&vault, &Fixed).execute().unwrap();
         let left_behind = vault.kept.borrow().is_some();
         (result, left_behind)
+    }
+
+    #[test]
+    fn an_entry_already_under_the_probe_name_is_never_overwritten_or_deleted() {
+        let theirs = SecretValue::new("someone else's").unwrap();
+        let vault = Vault {
+            fail_at: None,
+            kept: RefCell::new(Some(theirs.clone())),
+        };
+        let result = ProbeKeychain::new(&vault, &Fixed).execute().unwrap();
+        assert!(matches!(
+            result,
+            KeychainProbe::Failed {
+                step: ProbeStep::Store,
+                ..
+            }
+        ));
+        assert_eq!(vault.kept.borrow().clone(), Some(theirs));
+    }
+
+    #[test]
+    fn the_probe_name_is_unique_to_the_run_and_not_a_fixed_credential_name() {
+        let vault = Names(RefCell::new(Vec::new()));
+        ProbeKeychain::new(&vault, &Fixed).execute().unwrap();
+        let names = vault.0.borrow();
+        assert!(names[0].starts_with("doctor-probe-"), "{names:?}");
+        assert!(
+            names[0].contains(&std::process::id().to_string()),
+            "{names:?}"
+        );
+        assert_ne!(names[0], "rustymem-doctor-probe");
+    }
+
+    /// A vault that only records the names it is asked about.
+    struct Names(RefCell<Vec<String>>);
+
+    impl SecretVault for Names {
+        fn store(&self, name: &CredentialName, _: &SecretValue) -> Result<(), AppError> {
+            self.0.borrow_mut().push(name.as_str().to_owned());
+            Ok(())
+        }
+        fn read(&self, name: &CredentialName) -> Result<Option<SecretValue>, AppError> {
+            let stored = self.0.borrow().contains(&name.as_str().to_owned());
+            Ok(stored.then(|| SecretValue::new(&format!("probe-{:x}", 255)).unwrap()))
+        }
+        fn delete(&self, _: &CredentialName) -> Result<(), AppError> {
+            Ok(())
+        }
     }
 
     #[test]

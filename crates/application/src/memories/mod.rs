@@ -10,7 +10,7 @@ mod status;
 pub use add::{AddMemory, AddMemoryInput};
 pub use append::AppendMemory;
 pub use edit::{EditMemory, EditMemoryInput};
-pub use index::IndexQueries;
+pub use index::{IndexQueries, memory_index};
 pub use queries::{LONG_MEMORY_BYTES, ListInput, LongMemory, MemoryQueries};
 pub use status::{ChangeMemoryStatus, StatusChange};
 
@@ -47,6 +47,7 @@ mod tests {
         read_outside: Cell<bool>,
         reads: RefCell<Vec<(String, i64)>>,
         filter: RefCell<Option<MemoryFilter>>,
+        vanish: RefCell<bool>,
     }
 
     impl MemoryRepository for Store {
@@ -72,17 +73,36 @@ mod tests {
             *self.filter.borrow_mut() = Some(filter.clone());
             Ok(Vec::new())
         }
-        fn record_reads(&self, names: &[MemoryName], at: Timestamp) -> Result<(), AppError> {
+        fn record_reads(&self, names: &[MemoryName], at: Timestamp) -> Result<usize, AppError> {
+            let present = self
+                .memory
+                .borrow()
+                .as_ref()
+                .map(|memory| memory.name.clone());
+            let counted: Vec<&MemoryName> = names
+                .iter()
+                .filter(|name| present.as_ref() == Some(*name) && !*self.vanish.borrow())
+                .collect();
             let mut reads = self.reads.borrow_mut();
             reads.extend(
-                names
+                counted
                     .iter()
                     .map(|name| (name.as_str().to_owned(), at.unix_seconds())),
             );
-            Ok(())
+            Ok(counted.len())
         }
         fn all(&self) -> Result<Vec<Memory>, AppError> {
             Ok(self.memory.borrow().clone().into_iter().collect())
+        }
+        fn longer_than(&self, bytes: usize) -> Result<Vec<(MemoryName, usize)>, AppError> {
+            Ok(self
+                .memory
+                .borrow()
+                .iter()
+                .filter(|memory| memory.status == Status::Active)
+                .map(|memory| (memory.name.clone(), memory.body.as_str().len()))
+                .filter(|(_, length)| *length > bytes)
+                .collect())
         }
     }
 
@@ -126,6 +146,7 @@ mod tests {
             updated: Timestamp::from_unix_seconds(1),
         };
         Store {
+            vanish: RefCell::new(false),
             memory: RefCell::new(Some(memory)),
             inside: Cell::new(false),
             read_outside: Cell::new(false),
@@ -163,10 +184,17 @@ mod tests {
     fn show_counts_a_read_for_each_memory_it_returns() {
         let store = store();
         let queries = MemoryQueries::new(&store, &store);
-        assert!(queries.show(&["note".to_owned()]).is_ok());
+        let twice = ["note".to_owned(), "note".to_owned()];
+        assert_eq!(queries.show(&twice, &store).unwrap().len(), 2);
         assert_eq!(*store.reads.borrow(), [("note".to_owned(), 7)]);
+        *store.vanish.borrow_mut() = true;
+        assert!(matches!(
+            queries.show(&["note".to_owned()], &store),
+            Err(AppError::Conflict)
+        ));
+        *store.vanish.borrow_mut() = false;
         store.memory.borrow_mut().take();
-        assert!(queries.show(&["note".to_owned()]).is_err());
+        assert!(queries.show(&["note".to_owned()], &store).is_err());
         assert_eq!(store.reads.borrow().len(), 1);
     }
 

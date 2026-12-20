@@ -1,18 +1,19 @@
 //! One in-memory world that implements every port the migration use cases touch.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 
 use rustymem_domain::{
-    Credential, CredentialKind, CredentialName, Memory, MemoryName, Passphrase, SecretState,
-    SecretValue, Timestamp, TopicName,
+    Credential, CredentialKind, CredentialName, Description, Memory, MemoryName, Passphrase,
+    SecretState, SecretValue, SettingKey, Settings, Timestamp, TopicName,
 };
 
 use crate::error::{AppError, BundleFailure};
 use crate::ports::{
     CredentialRepository, DatabaseBackup, MemoryRepository, MigrationArchive, SecretVault,
+    SettingsRepository, TopicRepository, UnitOfWork,
 };
-use crate::views::{MemoryFilter, MemorySummary, MigrationPayload, MigrationSecret};
+use crate::views::{MemoryFilter, MemorySummary, MigrationPayload, MigrationSecret, TopicSummary};
 
 /// Keeps the credentials, keychain and bundle in memory and logs every call in order.
 pub(super) struct World {
@@ -20,7 +21,14 @@ pub(super) struct World {
     secrets: RefCell<Vec<(String, String)>>,
     bundle: RefCell<Option<Vec<(String, String)>>>,
     read_fails: RefCell<bool>,
+    restore_fails: RefCell<bool>,
+    described: RefCell<bool>,
     events: RefCell<Vec<String>>,
+    image_names: RefCell<Option<Vec<String>>>,
+    mark: Cell<i64>,
+    written_meanwhile: Cell<bool>,
+    settings: RefCell<Settings>,
+    bundle_settings: RefCell<Option<Settings>>,
 }
 
 impl World {
@@ -35,8 +43,45 @@ impl World {
             secrets: RefCell::new(Vec::new()),
             bundle: RefCell::new(None),
             read_fails: RefCell::new(false),
+            restore_fails: RefCell::new(false),
+            described: RefCell::new(false),
             events: RefCell::new(Vec::new()),
+            image_names: RefCell::new(None),
+            mark: Cell::new(0),
+            written_meanwhile: Cell::new(false),
+            settings: RefCell::new(Settings::default()),
+            bundle_settings: RefCell::new(None),
         }
+    }
+
+    /// Makes the image mark these credentials as stored, whatever the bundle holds.
+    pub(super) fn image_expects(&self, names: &[&str]) {
+        *self.image_names.borrow_mut() = Some(names.iter().map(|&name| name.to_owned()).collect());
+    }
+
+    /// Makes another process write between any two looks at the change mark.
+    pub(super) fn write_meanwhile(&self) {
+        self.written_meanwhile.set(true);
+    }
+
+    /// Gives the database these settings now and the image the other ones.
+    pub(super) fn settings_here_and_in_bundle(&self, here: Settings, bundle: Settings) {
+        *self.settings.borrow_mut() = here;
+        *self.bundle_settings.borrow_mut() = Some(bundle);
+    }
+
+    /// The settings the database holds now.
+    pub(super) fn settings_now(&self) -> Settings {
+        self.settings.borrow().clone()
+    }
+
+    /// Makes `bundle_with_secret` hold two entries under one name.
+    pub(super) fn bundle_twice(&self, name: &str) {
+        *self.bundle.borrow_mut() = Some(vec![
+            (name.to_owned(), "one".to_owned()),
+            (name.to_owned(), "two".to_owned()),
+        ]);
+        self.image_expects(&[name]);
     }
 
     /// Puts a secret in the fake keychain.
@@ -54,6 +99,25 @@ impl World {
     /// Makes `read` of the archive fail as a wrong passphrase.
     pub(super) fn fail_reading(&self) {
         *self.read_fails.borrow_mut() = true;
+    }
+
+    /// Makes `restore` fail, as a bad image does.
+    pub(super) fn fail_restoring(&self) {
+        *self.restore_fails.borrow_mut() = true;
+    }
+
+    /// Gives the database a topic with a description.
+    pub(super) fn describe_a_topic(&self) {
+        *self.described.borrow_mut() = true;
+    }
+
+    /// The secret the keychain holds under a name.
+    pub(super) fn secret(&self, name: &str) -> Option<String> {
+        self.secrets
+            .borrow()
+            .iter()
+            .find(|(stored, _)| stored == name)
+            .map(|(_, secret)| secret.clone())
     }
 
     pub(super) fn events(&self) -> Vec<String> {
@@ -102,8 +166,11 @@ impl CredentialRepository for World {
 }
 
 impl SecretVault for World {
-    fn store(&self, name: &CredentialName, _secret: &SecretValue) -> Result<(), AppError> {
+    fn store(&self, name: &CredentialName, secret: &SecretValue) -> Result<(), AppError> {
         self.note(format!("store {}", name.as_str()));
+        let mut secrets = self.secrets.borrow_mut();
+        secrets.retain(|(stored, _)| stored != name.as_str());
+        secrets.push((name.as_str().to_owned(), secret.expose().to_owned()));
         Ok(())
     }
     fn read(&self, name: &CredentialName) -> Result<Option<SecretValue>, AppError> {
@@ -116,7 +183,10 @@ impl SecretVault for World {
             .map(|(_, secret)| SecretValue::new(secret).unwrap());
         Ok(found)
     }
-    fn delete(&self, _name: &CredentialName) -> Result<(), AppError> {
+    fn delete(&self, name: &CredentialName) -> Result<(), AppError> {
+        self.secrets
+            .borrow_mut()
+            .retain(|(stored, _)| stored != name.as_str());
         Ok(())
     }
 }
@@ -130,8 +200,36 @@ impl DatabaseBackup for World {
         self.note("snapshot".to_owned());
         Ok(b"SQLi".to_vec())
     }
+    fn inspect(&self, _image: &[u8]) -> Result<Vec<CredentialName>, AppError> {
+        let names = self.image_names.borrow().clone().unwrap_or_else(|| {
+            self.bundle
+                .borrow()
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect()
+        });
+        Ok(names
+            .iter()
+            .map(|name| CredentialName::new(name).unwrap())
+            .collect())
+    }
+    fn change_mark(&self) -> Result<i64, AppError> {
+        let mark = self.mark.get();
+        if self.written_meanwhile.get() {
+            self.mark.set(mark + 1);
+        }
+        Ok(mark)
+    }
     fn restore(&self, image: &[u8]) -> Result<(), AppError> {
         self.note(format!("restore {} bytes", image.len()));
+        if *self.restore_fails.borrow() {
+            return Err(AppError::Bundle(BundleFailure::DatabaseImage));
+        }
+        if let Some(bundle) = self.bundle_settings.borrow().clone() {
+            *self.settings.borrow_mut() = bundle;
+        }
         Ok(())
     }
 }
@@ -189,10 +287,51 @@ impl MemoryRepository for World {
     fn summaries(&self, _filter: &MemoryFilter) -> Result<Vec<MemorySummary>, AppError> {
         Ok(Vec::new())
     }
-    fn record_reads(&self, _names: &[MemoryName], _at: Timestamp) -> Result<(), AppError> {
-        Ok(())
+    fn record_reads(&self, names: &[MemoryName], _at: Timestamp) -> Result<usize, AppError> {
+        Ok(names.len())
+    }
+    fn longer_than(&self, _bytes: usize) -> Result<Vec<(MemoryName, usize)>, AppError> {
+        Ok(Vec::new())
     }
     fn all(&self) -> Result<Vec<Memory>, AppError> {
         Ok(Vec::new())
+    }
+}
+
+impl TopicRepository for World {
+    fn ensure(&self, _: &TopicName, _: Timestamp) -> Result<(), AppError> {
+        Ok(())
+    }
+    fn describe(&self, _: &TopicName, _: &Description, _: Timestamp) -> Result<(), AppError> {
+        Ok(())
+    }
+    fn list(&self) -> Result<Vec<TopicSummary>, AppError> {
+        if !*self.described.borrow() {
+            return Ok(Vec::new());
+        }
+        Ok(vec![TopicSummary {
+            name: TopicName::new("work").unwrap(),
+            description: Some(Description::new("Kept").unwrap()),
+            memories: 0,
+            credentials: 0,
+        }])
+    }
+}
+
+impl SettingsRepository for World {
+    fn load(&self) -> Result<Settings, AppError> {
+        Ok(self.settings.borrow().clone())
+    }
+    fn store(&self, key: SettingKey, settings: &Settings) -> Result<(), AppError> {
+        let value = settings.value_of(key);
+        let changed = self.settings.borrow().with(key, &value)?;
+        *self.settings.borrow_mut() = changed;
+        Ok(())
+    }
+}
+
+impl UnitOfWork for World {
+    fn run(&self, operation: &mut dyn FnMut() -> Result<(), AppError>) -> Result<(), AppError> {
+        operation()
     }
 }

@@ -164,11 +164,34 @@ fn rust_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Lines of a source file before its unit tests.
+/// Lines of a source file outside its top-level `#[cfg(test)]` items: each such item is skipped
+/// to its closing brace (or its `;`), and code after it counts again.
 fn production_lines(text: &str) -> usize {
-    text.lines()
-        .take_while(|line| !line.starts_with("#[cfg(test)]"))
-        .count()
+    let mut count = 0;
+    let mut skipping = false;
+    let mut depth: i64 = 0;
+    let mut opened = false;
+    for line in text.lines() {
+        if !skipping && line.starts_with("#[cfg(test)]") {
+            (skipping, depth, opened) = (true, 0, false);
+            continue;
+        }
+        if !skipping {
+            count += 1;
+            continue;
+        }
+        for character in line.chars() {
+            match character {
+                '{' => (depth, opened) = (depth + 1, true),
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
+        if (opened && depth <= 0) || (!opened && line.trim_end().ends_with(';')) {
+            skipping = false;
+        }
+    }
+    count
 }
 
 /// Inner-layer source lines that name an outer crate or a technology.
@@ -262,6 +285,16 @@ fn production_files_stay_under_the_cap() {
         }
     }
     assert_eq!(oversize, [] as [String; 0]);
+}
+
+#[test]
+fn production_code_after_a_test_helper_still_counts() {
+    let text = "fn a() {}\n#[cfg(test)]\nmod helper {\n    fn h() {}\n}\nfn b() {\n}\n#[cfg(test)]\nmod tests;\nfn c() {}\n";
+    assert_eq!(production_lines(text), 4);
+    assert_eq!(
+        production_lines("fn a() {}\n#[cfg(test)]\nmod tests {\n}\n"),
+        1
+    );
 }
 
 #[test]

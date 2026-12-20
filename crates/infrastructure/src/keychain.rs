@@ -81,7 +81,7 @@ impl SecretVault for KeyringVault {
 
     fn read(&self, name: &CredentialName) -> Result<Option<SecretValue>, AppError> {
         match self.entry(name)?.get_password() {
-            Ok(text) => Ok(Some(SecretValue::new(&text)?)),
+            Ok(text) => Ok(Some(SecretValue::from_stored(&text)?)),
             Err(Error::NoEntry) => Ok(None),
             Err(error) => Err(failure(error)),
         }

@@ -1,29 +1,36 @@
 //! Every text the user or the assistant reads, in one place.
 
-use rustymem_application::{
-    AppError, BinarySignature, BundleFailure, Entity, ExportedMigration, ImportedMigration,
-    KeychainProbe, ProbeStep,
-};
+use rustymem_application::{AppError, BinarySignature, Entity, KeychainProbe, ProbeStep};
 use rustymem_domain::{DomainError, Field, Reason};
 
+mod done;
 mod index;
 pub(crate) mod mcp;
+mod migration;
 mod sealing;
 mod secrets;
 
+pub(crate) use done::{Done, saved};
 pub(crate) use index::{
     INDEX_ELLIPSIS, INDEX_FOOTER, INDEX_PINNED, INDEX_TOPICS, STORED_TEXT_NOTE, index_header,
     index_here, index_more, index_over_budget, long_memories,
 };
+pub(crate) use migration::{
+    bundle_failure, migration_exported, migration_imported, passphrase_prompt,
+};
 pub(crate) use sealing::{SEALED, log_chain, pinned, seal_line};
 pub use secrets::{
     AGENT_NOT_UTF8, AGENT_REFUSED, AGENT_UNIX_ONLY, APPROVAL_ALLOW, APPROVAL_DENY,
-    APPROVAL_TERMINAL_HINT, APPROVAL_TITLE, APPROVAL_YES, approval_question, owner_reason,
+    APPROVAL_TERMINAL_HINT, APPROVAL_TITLE, APPROVAL_YES, TEST_VAULT_UNSUPPORTED,
+    TEST_VAULT_WITH_AGENT, approval_question, owner_reason,
 };
-pub(crate) use secrets::{binding_changed, handed_over, not_approved, secret_use_line};
+pub(crate) use secrets::{
+    CONFLICT, binding_changed, handed_over, handover_incomplete, not_approved, secret_use_line,
+    secrets_missing,
+};
 
 /// Exit codes, shown after the help.
-pub(crate) const EXIT_CODES: &str = "Exit codes: 0 ok, 1 failure, 2 usage, 3 not found, 4 already exists, 5 invalid value or unusable migration bundle, 6 secret not approved.";
+pub(crate) const EXIT_CODES: &str = "Exit codes: 0 ok, 1 failure, 2 usage, 3 not found, 4 already exists, 5 invalid value or unusable migration bundle, 6 secret not approved, 7 handover incomplete.";
 
 pub(crate) const NO_MATCHES: &str = "No matches. Try other words or `rustymem topics`.";
 pub(crate) const NOTHING_LISTED: &str = "Nothing to list.";
@@ -67,11 +74,6 @@ pub(crate) fn secret_prompt(name: &str) -> String {
     format!("Secret for {name} (typing is not shown): ")
 }
 
-/// Confirmation of a write.
-pub(crate) fn saved(what: &str, name: &str) -> String {
-    format!("{what}: {name}\n")
-}
-
 /// Counts of an import.
 pub(crate) struct ImportCounts {
     pub added: u32,
@@ -110,37 +112,6 @@ pub(crate) fn exported(files: u32, dir: &str) -> String {
 /// Result of a backup on request.
 pub(crate) fn backed_up(file: &str) -> String {
     format!("backup written to {file}\n")
-}
-
-/// Prompt for the passphrase of a bundle; `again` asks for the confirmation.
-pub(crate) const fn passphrase_prompt(again: bool) -> &'static str {
-    if again {
-        "Repeat the passphrase: "
-    } else {
-        "Passphrase for the bundle (12 to 1024 characters): "
-    }
-}
-
-/// Result of a migration export.
-pub(crate) fn migration_exported(done: &ExportedMigration, file: &str) -> String {
-    format!(
-        "migration bundle written to {file}: the database and {} secrets, {} bytes. Keep the passphrase: without it the file cannot be opened.\n",
-        done.secrets, done.file_bytes
-    )
-}
-
-/// Result of a migration import.
-pub(crate) fn migration_imported(done: &ImportedMigration) -> String {
-    let mut text = format!(
-        "restored the database ({} bytes) and {} secrets\n",
-        done.database_bytes, done.secrets
-    );
-    if let Some(copy) = &done.safety_copy {
-        text.push_str("the previous database was copied to ");
-        text.push_str(&copy.display().to_string());
-        text.push('\n');
-    }
-    text
 }
 
 /// Installation report of `doctor`, before the index, backups and settings.
@@ -233,22 +204,9 @@ pub(crate) fn error(error: &AppError) -> String {
         AppError::Program { program, detail } => format!("cannot run {program}: {detail}"),
         AppError::Bundle(failure) => bundle_failure(*failure).to_owned(),
         AppError::NotApproved(refusal) => not_approved(*refusal).to_owned(),
-    }
-}
-
-/// Text for a bundle that cannot be used.
-const fn bundle_failure(failure: BundleFailure) -> &'static str {
-    match failure {
-        BundleFailure::NotABundle => "this file is not a rustymem migration bundle",
-        BundleFailure::UnsupportedFormat => {
-            "this bundle was made by a newer rustymem or uses settings this build does not accept; update rustymem"
-        }
-        BundleFailure::WrongPassphraseOrDamaged => {
-            "wrong passphrase, or the bundle file is damaged"
-        }
-        BundleFailure::DatabaseImage => {
-            "the database inside the bundle is damaged or not supported"
-        }
+        AppError::SecretsMissing { names } => secrets_missing(names),
+        AppError::Conflict => CONFLICT.to_owned(),
+        AppError::HandoverIncomplete { moved, left } => handover_incomplete(*moved, left),
     }
 }
 
@@ -277,7 +235,10 @@ pub(crate) fn exit_code(error: &AppError) -> u8 {
         AppError::AlreadyExists { .. } => 4,
         AppError::Invalid(_) | AppError::Bundle(_) => 5,
         AppError::NotApproved(_) => 6,
+        AppError::HandoverIncomplete { .. } => 7,
         AppError::SecretStore { .. }
+        | AppError::SecretsMissing { .. }
+        | AppError::Conflict
         | AppError::Storage { .. }
         | AppError::Files { .. }
         | AppError::Program { .. } => 1,
@@ -382,5 +343,6 @@ fn reason(field: Field, reason: Reason) -> String {
         Reason::NotAbsolute => "it must be an absolute folder path, or off".to_owned(),
         Reason::Unknown => "unknown value".to_owned(),
         Reason::Mismatch => "the two entries differ".to_owned(),
+        Reason::Duplicate => "another file of the same import has this name".to_owned(),
     }
 }

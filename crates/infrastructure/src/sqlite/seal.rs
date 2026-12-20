@@ -218,34 +218,6 @@ impl SqliteStore {
             )
             .map_err(storage)
     }
-
-    /// Runs `operation` holding the write lock, inside the current transaction if there is one.
-    pub fn atomically<T>(
-        &self,
-        operation: impl FnOnce() -> Result<T, AppError>,
-    ) -> Result<T, AppError> {
-        let (begin, commit, rollback) = if self.connection.is_autocommit() {
-            ("BEGIN IMMEDIATE", "COMMIT", "ROLLBACK")
-        } else {
-            (
-                "SAVEPOINT seal",
-                "RELEASE seal",
-                "ROLLBACK TO seal; RELEASE seal",
-            )
-        };
-        self.connection.execute_batch(begin).map_err(storage)?;
-        match operation() {
-            Ok(value) => self
-                .connection
-                .execute_batch(commit)
-                .map(|()| value)
-                .map_err(storage),
-            Err(error) => {
-                self.connection.execute_batch(rollback).ok();
-                Err(error)
-            }
-        }
-    }
 }
 
 /// One log entry as text, the same whether it is being written or read back.

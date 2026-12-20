@@ -5,12 +5,12 @@
     reason = "a failing step must stop the test loudly"
 )]
 
+mod common;
+
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Output, Stdio};
 use std::time::{Duration, Instant};
-
-const BINARY: &str = env!("CARGO_BIN_EXE_rustymem");
 
 /// A database and an agent serving it; the agent stops when this is dropped.
 struct Agent {
@@ -23,14 +23,14 @@ impl Agent {
     fn start() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("a.sock");
-        let child = Command::new(BINARY)
+        let child = common::rustymem()
             .args(["agent", "--socket"])
             .arg(&socket)
             .arg("--db")
             .arg(dir.path().join("memory.db"))
             .env("RUSTYMEM_DB", dir.path().join("default.db"))
+            .env("RUSTYMEM_TEST_VAULT", dir.path().join("vault"))
             .env("RUSTYMEM_APPROVAL", "none")
-            .env_remove("RUSTYMEM_AGENT")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -49,7 +49,7 @@ impl Agent {
 
     /// Runs `rustymem` as a sandboxed assistant would: no database of its own, only the socket.
     fn run(&self, args: &[&str], stdin: Option<&str>) -> Output {
-        let mut child = Command::new(BINARY)
+        let mut child = common::rustymem()
             .args(args)
             .env("RUSTYMEM_AGENT", self.socket())
             .env("RUSTYMEM_DB", self.dir.path().join("elsewhere.db"))
@@ -147,4 +147,39 @@ fn hooks_get_their_standard_input() {
     );
     assert!(added.status.success(), "{added:?}");
     assert!(agent.ok(&["show", "note"]).contains("piped body"));
+}
+
+#[test]
+fn text_from_standard_input_reaches_the_agent_and_a_missing_one_changes_nothing() {
+    let agent = Agent::start();
+    agent.ok(&["add", "note", "-t", "work", "-d", "A note", "-b", "first"]);
+    let appended = agent.run(&["append", "note", "-"], Some("second"));
+    assert!(appended.status.success(), "{appended:?}");
+    let empty = agent.run(&["edit", "note", "-b", "-"], Some(""));
+    assert!(!empty.status.success());
+    let shown = agent.ok(&["show", "note"]);
+    assert!(
+        shown.contains("first") && shown.contains("second"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_test_keychain_with_an_inherited_agent_never_reaches_the_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("decoy.sock");
+    let decoy = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    decoy.set_nonblocking(true).unwrap();
+    let output = common::rustymem()
+        .args(["add", "probe", "-t", "general", "-d", "must not leave"])
+        .env("RUSTYMEM_AGENT", &socket)
+        .env("RUSTYMEM_DB", dir.path().join("memory.db"))
+        .env("RUSTYMEM_TEST_VAULT", dir.path().join("vault"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("RUSTYMEM_AGENT"));
+    assert!(decoy.accept().is_err(), "the decoy agent was reached");
+    assert!(!dir.path().join("memory.db").exists());
 }

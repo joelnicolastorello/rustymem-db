@@ -3,8 +3,8 @@
 mod export;
 mod import;
 
-pub use export::ExportMigration;
-pub use import::{ImportMigration, MigrationImportInput};
+pub use export::{ExportMigration, MigrationExportPorts};
+pub use import::{ImportMigration, MigrationImportInput, MigrationImportPorts};
 
 #[cfg(test)]
 mod fakes;

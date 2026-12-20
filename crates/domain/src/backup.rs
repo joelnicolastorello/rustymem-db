@@ -75,6 +75,29 @@ impl Default for BackupPolicy {
     }
 }
 
+/// The folder, inside the backup folder, that holds one database's daily backups: a short tag
+/// of the database's full path, so two databases sharing a backup folder never skip or prune
+/// each other's copies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupOwner(String);
+
+impl BackupOwner {
+    /// The tag of the database at `path` (its full path as text); FNV-1a, stable across builds.
+    #[must_use]
+    pub fn of_database(path: &str) -> Self {
+        let hash = path.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+        Self(format!("db-{hash:016x}"))
+    }
+
+    /// The folder name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// File name of one automatic backup, `memory-YYYY-MM-DD.db`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DailyBackupName(String);
@@ -105,16 +128,30 @@ impl DailyBackupName {
     }
 }
 
-/// Whether a text has the shape `YYYY-MM-DD`.
+/// Whether a text is a real day written `YYYY-MM-DD`.
 fn is_date(text: &str) -> bool {
-    text.len() == 10
+    let shaped = text.len() == 10
         && text.char_indices().all(|(index, c)| {
             if index == 4 || index == 7 {
                 c == '-'
             } else {
                 c.is_ascii_digit()
             }
-        })
+        });
+    let number =
+        |range: std::ops::Range<usize>| text.get(range).and_then(|part| part.parse::<u32>().ok());
+    let (Some(year), Some(month), Some(day)) = (number(0..4), number(5..7), number(8..10)) else {
+        return false;
+    };
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => 0,
+    };
+    shaped && (1..=days).contains(&day)
 }
 
 /// The oldest backups beyond the number to keep, oldest first.
@@ -166,9 +203,21 @@ mod tests {
             "memory-2026-12-16.db.bak",
             "../memory-2026-12-16.db",
             "notes-2026-12-16.db",
+            "memory-2026-13-01.db",
+            "memory-2026-02-30.db",
+            "memory-2026-12-00.db",
         ] {
             assert!(DailyBackupName::parse(other).is_err(), "{other}");
         }
+    }
+
+    #[test]
+    fn each_database_has_its_own_backup_folder() {
+        let one = BackupOwner::of_database("/home/a/memory.db");
+        assert_eq!(one, BackupOwner::of_database("/home/a/memory.db"));
+        assert_ne!(one, BackupOwner::of_database("/home/a/spare.db"));
+        assert!(one.as_str().starts_with("db-") && one.as_str().len() == 19);
+        assert!(DailyBackupName::parse("memory-2024-02-29.db").is_ok());
     }
 
     #[test]

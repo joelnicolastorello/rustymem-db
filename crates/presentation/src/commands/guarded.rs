@@ -1,12 +1,14 @@
 //! `rustymem http`, `cred pin`, `cred seal` and `cred log --verify` (decision 0025).
 
-use std::io::{IsTerminal, Read};
+use std::io::IsTerminal;
 
 use rustymem_application::{
     AppError, HttpInput, HttpWithSecret, PinHostKeys, PinSource, SealState,
 };
 
-use super::{Services, piped_input};
+use rustymem_domain::Field;
+
+use super::{Services, piped_input, read_limited};
 use crate::messages;
 
 /// The largest request body read from standard input.
@@ -43,20 +45,14 @@ pub(super) fn http(
         .execute(&input)
 }
 
-// The request body from standard input; a terminal gives none.
+// The request body from standard input; a terminal gives none, and a body over the limit is
+// refused before anything is sent.
 fn body() -> Result<Vec<u8>, AppError> {
     let stdin = std::io::stdin();
-    let mut bytes = Vec::new();
-    if !stdin.is_terminal() {
-        stdin
-            .lock()
-            .take(MAX_BODY_BYTES)
-            .read_to_end(&mut bytes)
-            .map_err(|error| AppError::Files {
-                detail: error.to_string(),
-            })?;
+    if stdin.is_terminal() {
+        return Ok(Vec::new());
     }
-    Ok(bytes)
+    read_limited(stdin.lock(), MAX_BODY_BYTES, Field::HttpRequest)
 }
 
 /// `cred pin`: scans, reads or clears the host keys.
@@ -79,6 +75,7 @@ pub(super) fn pin(
         services.scanner,
         services.clock,
         &gate,
+        services.work,
     )
     .execute(name, &source)?;
     Ok(messages::pinned(&outcome))

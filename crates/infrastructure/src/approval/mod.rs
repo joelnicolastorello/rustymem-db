@@ -46,14 +46,15 @@ pub struct ApprovalWording {
     pub allow: &'static str,
     /// Label of the button that refuses; it is the default.
     pub deny: &'static str,
-    /// The question for one request.
-    pub question: fn(&SecretRequest) -> String,
+    /// The question for one request and the minutes its approval would be reused.
+    pub question: fn(&SecretRequest, u32) -> String,
     /// What follows the question at a terminal, telling what to type to allow.
     pub terminal_hint: &'static str,
     /// The answers that allow at a terminal, in lower case.
     pub terminal_yes: &'static [&'static str],
-    /// The reason in the macOS owner prompt, which reads "rustymem is trying to ...".
-    pub owner_reason: fn(&SecretRequest) -> String,
+    /// The reason in the macOS owner prompt, which reads "rustymem is trying to ...", with the
+    /// minutes its approval would be reused.
+    pub owner_reason: fn(&SecretRequest, u32) -> String,
 }
 
 /// Which ways of asking may be used.
@@ -81,14 +82,14 @@ impl SystemApprover {
     // On macOS only the owner prompt asks; a terminal could be answered by a program that owns
     // a pseudo-terminal, so it is never a fallback there.
     #[cfg(target_os = "macos")]
-    fn ask_system(&self, request: &SecretRequest) -> Option<Approval> {
-        owner::ask(&(self.wording.owner_reason)(request), ANSWER_TIME)
+    fn ask_system(&self, request: &SecretRequest, reuse: u32) -> Option<Approval> {
+        owner::ask(&(self.wording.owner_reason)(request, reuse), ANSWER_TIME)
     }
 
     // Elsewhere a system dialog first, then the terminal.
     #[cfg(not(target_os = "macos"))]
-    fn ask_system(&self, request: &SecretRequest) -> Option<Approval> {
-        let question = (self.wording.question)(request);
+    fn ask_system(&self, request: &SecretRequest, reuse: u32) -> Option<Approval> {
+        let question = (self.wording.question)(request, reuse);
         dialog::ask(&self.wording, &question).or_else(|| self.ask_terminal(&question))
     }
 
@@ -125,11 +126,12 @@ impl SystemApprover {
 }
 
 impl Approver for SystemApprover {
-    fn ask(&self, request: &SecretRequest) -> Approval {
+    fn ask(&self, request: &SecretRequest, reuse_minutes: u32) -> Approval {
         if self.channels == ApprovalChannels::None {
             return Approval::Unavailable;
         }
-        self.ask_system(request).unwrap_or(Approval::Unavailable)
+        self.ask_system(request, reuse_minutes)
+            .unwrap_or(Approval::Unavailable)
     }
 }
 
@@ -205,10 +207,10 @@ mod tests {
             title: "t",
             allow: "Allow",
             deny: "Deny",
-            question: |_| "q".to_owned(),
+            question: |_, _| "q".to_owned(),
             terminal_hint: "[yes/no] ",
             terminal_yes: &["yes"],
-            owner_reason: |_| "r".to_owned(),
+            owner_reason: |_, _| "r".to_owned(),
         }
     }
 
@@ -220,7 +222,7 @@ mod tests {
             credential: None,
             command: None,
         };
-        assert_eq!(approver.ask(&request), Approval::Unavailable);
+        assert_eq!(approver.ask(&request, 0), Approval::Unavailable);
     }
 
     #[test]

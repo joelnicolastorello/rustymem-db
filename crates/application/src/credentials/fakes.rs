@@ -1,15 +1,15 @@
 //! One credential in memory, with its secret and an ssh connector that records its calls.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 
 use rustymem_domain::{
-    Binding, Credential, CredentialKind, CredentialName, Host, Port, SecretState, SecretValue,
-    Timestamp, TopicName, Username,
+    Binding, Credential, CredentialKind, CredentialName, Description, Host, Port, SecretState,
+    SecretValue, Timestamp, TopicName, Username,
 };
 
 use crate::error::AppError;
-use crate::ports::{CredentialRepository, SecretVault, SshConnector};
+use crate::ports::{CredentialRepository, SecretVault, SshConnector, UnitOfWork};
 use crate::views::SshTarget;
 
 /// The credential `box` (`root` at port 2222, secret `p4ss`) and what the connector ran:
@@ -17,6 +17,8 @@ use crate::views::SshTarget;
 pub(crate) struct Shelf {
     credential: RefCell<Credential>,
     pub ran: RefCell<Vec<(String, usize, String)>>,
+    /// Another command changes the note when the next transaction begins.
+    pub raced: Cell<bool>,
 }
 
 impl Shelf {
@@ -39,6 +41,7 @@ impl Shelf {
         Self {
             credential: RefCell::new(credential),
             ran: RefCell::new(Vec::new()),
+            raced: Cell::new(false),
         }
     }
 
@@ -47,6 +50,11 @@ impl Shelf {
         let shelf = Self::with_host(Some("10.0.0.5"));
         shelf.credential.borrow_mut().binding = Binding::Bound;
         shelf
+    }
+
+    /// Marks the credential as having no secret.
+    pub(crate) fn forget_secret(&self) {
+        self.credential.borrow_mut().secret = SecretState::Absent;
     }
 
     /// The credential as stored now.
@@ -81,6 +89,15 @@ impl SecretVault for Shelf {
     }
     fn delete(&self, _: &CredentialName) -> Result<(), AppError> {
         Ok(())
+    }
+}
+
+impl UnitOfWork for Shelf {
+    fn run(&self, operation: &mut dyn FnMut() -> Result<(), AppError>) -> Result<(), AppError> {
+        if self.raced.replace(false) {
+            self.credential.borrow_mut().note = Some(Description::new("changed").unwrap());
+        }
+        operation()
     }
 }
 

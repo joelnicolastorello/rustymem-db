@@ -5,17 +5,20 @@
     reason = "a failing step must stop the test loudly"
 )]
 
+mod common;
+
 use std::io::Write;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
 use serde_json::{Value, json};
 
 /// Runs the binary with a throwaway database, feeding it the lines on standard input.
 fn run(db: &std::path::Path, args: &[&str], lines: &[Value]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rustymem"))
+    let mut child = common::rustymem()
         .arg("--db")
         .arg(db)
         .args(args)
+        .env("RUSTYMEM_TEST_VAULT", db.with_extension("vault"))
         .env("RUSTYMEM_APPROVAL", "none")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

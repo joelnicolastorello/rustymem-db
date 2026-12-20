@@ -4,7 +4,7 @@ use rustymem_domain::{ResultLimit, SearchText, TopicName};
 
 use crate::error::AppError;
 use crate::ports::SearchIndex;
-use crate::views::{SearchQuery, SearchResults};
+use crate::views::{SearchQuery, SearchResults, SearchScope};
 
 /// A search as received from the edge.
 #[derive(Debug, Clone, Default)]
@@ -12,6 +12,7 @@ pub struct SearchInput {
     pub text: String,
     pub topic: Option<String>,
     pub limit: Option<u32>,
+    pub scope: SearchScope,
 }
 
 /// Finds the best memories and credentials for some words.
@@ -36,6 +37,7 @@ impl<'a> Search<'a> {
                 .map(ResultLimit::new)
                 .transpose()?
                 .unwrap_or_default(),
+            scope: input.scope,
         };
         self.index.search(&query)
     }

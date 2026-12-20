@@ -89,6 +89,10 @@ exec_one() {
     case $status in
     0) ;;
     3)
+        # The handover said this one has a secret; finding none is not "nothing to move".
+        if printf '%s\n' $left | grep -qxF -- "$1"; then
+            fail "the old build no longer has the secret of $1, which the handover left with it."
+        fi
         without=$((without + 1))
         return 0
         ;;
@@ -168,15 +172,28 @@ main() {
     # From 0.7.0 the old build hands everything over itself, after one approval (decision 0024).
     # If macOS refuses the old build the deletion, the handover leaves those secrets with it and
     # the move goes on one by one below (seen on 2026-12-19, 0.7.0 to 0.8.0).
+    # Up to 0.8.2 a partial handover exits 0 and says "not taken" on standard output (read from
+    # the text, for those builds only). From 0.9.0 it exits 7 and lists each secret left on a
+    # line of its own, `pending NAME`; exit 7 without that list stops here, as does any other
+    # failure.
     if "$OLD" cred handover --help >/dev/null 2>&1; then
-        report=$("$OLD" cred handover --to "$NEW") || fail "the old build did not hand the secrets over."
+        status=0
+        report=$("$OLD" cred handover --to "$NEW" 2>&1) || status=$?
         say "$report"
-        case $report in
-        *"not taken"*) say "Moving the rest one by one (with approvals on, each one asks)." ;;
-        *) exit 0 ;;
+        case $status in
+        0)
+            case $report in
+            *"not taken"*)
+                left=$(printf '%s\n' "$report" | sed -n 's/.*still with this one: \(.*\); run .*/\1/p' | tr -d ',')
+                ;;
+            *) exit 0 ;;
+            esac
+            ;;
+        7) left=$(printf '%s\n' "$report" | sed -n 's/^pending \([^ ]*\)$/\1/p') ;;
+        *) fail "the old build did not hand the secrets over." ;;
         esac
-        left=$(printf '%s\n' "$report" | sed -n 's/.*still with this one: \(.*\); run .*/\1/p' | tr -d ',')
         [ -n "$left" ] || fail "could not read which secrets the handover left behind."
+        say "Moving the rest one by one (with approvals on, each one asks)."
     fi
     umask 077
     state="${XDG_STATE_HOME:-$HOME/.local/state}/rustymem-db"

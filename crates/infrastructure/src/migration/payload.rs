@@ -103,7 +103,7 @@ pub(super) fn decode(plain: &[u8]) -> Result<MigrationPayload, AppError> {
         .map(|entry| {
             Ok(MigrationSecret {
                 name: CredentialName::new(&entry.name)?,
-                secret: SecretValue::new(&entry.secret)?,
+                secret: SecretValue::from_stored(&entry.secret)?,
             })
         })
         .collect::<Result<Vec<_>, AppError>>()?;
@@ -159,6 +159,19 @@ mod tests {
         let back = decode(&plain).unwrap();
         assert_eq!(back.secrets, sample().secrets);
         assert_eq!(back.database, image());
+    }
+
+    #[test]
+    fn a_secret_ending_in_a_line_break_keeps_it() {
+        let payload = MigrationPayload {
+            secrets: vec![MigrationSecret {
+                name: CredentialName::new("box").unwrap(),
+                secret: SecretValue::from_stored("key\r\n").unwrap(),
+            }],
+            database: image(),
+        };
+        let back = decode(&encode(&payload).unwrap()).unwrap();
+        assert_eq!(back.secrets[0].secret.expose(), "key\r\n");
     }
 
     #[test]

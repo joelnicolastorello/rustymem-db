@@ -1,17 +1,21 @@
 //! The agent: accepts connections and runs each allowed command as a child of its own binary.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use rustymem_application::AppError;
 use rustymem_domain::{AgentVerdict, agent_verdict};
 
-use super::protocol::{Frame, Request, receive, send};
+use super::protocol::{
+    CHUNK, Frame, MAX_FRAME, MAX_REQUEST, Request, decode, encode, receive, send,
+};
 use super::{AGENT_VARIABLE, CALLER_AGENT, CALLER_VARIABLE, DATABASE_VARIABLE};
 use crate::programs::exit_code;
 
@@ -19,6 +23,13 @@ use crate::programs::exit_code;
 const REFUSED: u8 = 6;
 /// Exit code sent for a request that is not one.
 const MALFORMED: u8 = 2;
+/// Exit code sent when output could not be relayed whole: the command's own code would say
+/// it all went well.
+const RELAY_FAILED: u8 = 1;
+/// Connections served at once; more are refused until one ends.
+const MAX_CONNECTIONS: usize = 16;
+/// How long a connection may take to send its request.
+const REQUEST_TIME: Duration = Duration::from_secs(30);
 
 /// Serves one socket with one binary and one database; `refused` is the text sent for a
 /// refused command.
@@ -50,28 +61,81 @@ impl AgentServer {
         if let Some(folder) = self.socket.parent() {
             std::fs::create_dir_all(folder).map_err(failed)?;
         }
-        if self.socket.exists() {
-            if UnixStream::connect(&self.socket).is_ok() {
-                return Err(AppError::AlreadyExists {
-                    entity: rustymem_application::Entity::File,
-                    name: self.socket.display().to_string(),
-                });
-            }
-            std::fs::remove_file(&self.socket).map_err(failed)?;
-        }
+        self.clear_stale_socket()?;
         let listener = UnixListener::bind(&self.socket).map_err(failed)?;
         std::fs::set_permissions(&self.socket, std::fs::Permissions::from_mode(0o600))
             .map_err(failed)?;
+        let open = Arc::new(AtomicUsize::new(0));
         for stream in listener.incoming() {
-            let Ok(stream) = stream else { continue };
+            let Ok(mut stream) = stream else { continue };
+            if open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+                open.fetch_sub(1, Ordering::SeqCst);
+                send(&mut stream, &Frame::Exit(REFUSED), MAX_FRAME).ok();
+                continue;
+            }
             let binary = self.binary.clone();
             let database = self.database.clone();
             let refused = self.refused;
+            let counted = Arc::clone(&open);
             // A connection that fails only loses its own answer.
-            std::thread::spawn(move || handle(stream, &binary, &database, refused).ok());
+            std::thread::spawn(move || {
+                handle(stream, &binary, &database, refused).ok();
+                counted.fetch_sub(1, Ordering::SeqCst);
+            });
         }
         Ok(())
     }
+}
+
+impl AgentServer {
+    // Removes only a socket no agent answers on: a regular file, a link, a running agent or a
+    // socket that cannot be checked is left alone and refused. Two agents starting together:
+    // the second `bind` fails on the path the first one made.
+    fn clear_stale_socket(&self) -> Result<(), AppError> {
+        use std::os::unix::fs::FileTypeExt;
+        let taken = || AppError::AlreadyExists {
+            entity: rustymem_application::Entity::File,
+            name: self.socket.display().to_string(),
+        };
+        let metadata = match std::fs::symlink_metadata(&self.socket) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err(taken()),
+        };
+        if !metadata.file_type().is_socket() {
+            return Err(taken());
+        }
+        match UnixStream::connect(&self.socket) {
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+                std::fs::remove_file(&self.socket).map_err(|error| AppError::Files {
+                    detail: format!("{}: {error}", self.socket.display()),
+                })
+            }
+            _ => Err(taken()),
+        }
+    }
+}
+
+/// Starts the command as the agent's own child, with every output piped.
+fn spawn(
+    binary: &Path,
+    database: &Path,
+    args: &[String],
+    reads_input: bool,
+) -> std::io::Result<std::process::Child> {
+    Command::new(binary)
+        .args(args)
+        .env_remove(AGENT_VARIABLE)
+        .env(DATABASE_VARIABLE, database)
+        .env(CALLER_VARIABLE, CALLER_AGENT)
+        .stdin(if reads_input {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
 }
 
 /// Answers one request: refused, or run with its output streamed back.
@@ -82,26 +146,29 @@ fn handle(
     refused: &str,
 ) -> std::io::Result<()> {
     let mut writer = stream.try_clone()?;
+    stream.set_read_timeout(Some(REQUEST_TIME))?;
     let mut reader = BufReader::new(stream);
-    let Ok(Some(request)) = receive::<Request>(&mut reader) else {
-        return send(&mut writer, &Frame::Exit(MALFORMED));
+    let Ok(Some(request)) = receive::<Request>(&mut reader, MAX_REQUEST) else {
+        return send(&mut writer, &Frame::Exit(MALFORMED), MAX_FRAME);
     };
-    let AgentVerdict::Run { stdin } = agent_verdict(&request.args) else {
-        send(&mut writer, &Frame::Err(refused.to_owned()))?;
-        return send(&mut writer, &Frame::Exit(REFUSED));
+    let Ok(input) = request.stdin.as_deref().map(decode).transpose() else {
+        return send(&mut writer, &Frame::Exit(MALFORMED), MAX_FRAME);
     };
-    let mut child = Command::new(binary)
-        .args(&request.args)
-        .env_remove(AGENT_VARIABLE)
-        .env(DATABASE_VARIABLE, database)
-        .env(CALLER_VARIABLE, CALLER_AGENT)
-        .stdin(if stdin { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    if let (Some(mut input), Some(text)) = (child.stdin.take(), request.stdin) {
-        input.write_all(text.as_bytes())?;
+    if agent_verdict(&request.args) == AgentVerdict::Refuse {
+        send(
+            &mut writer,
+            &Frame::Err(encode(refused.as_bytes())),
+            MAX_FRAME,
+        )?;
+        return send(&mut writer, &Frame::Exit(REFUSED), MAX_FRAME);
     }
+    let mut child = spawn(binary, database, &request.args, input.is_some())?;
+    // The input is written from its own thread, so a child that writes much before it reads
+    // never blocks against us.
+    let feeder = match (child.stdin.take(), input) {
+        (Some(mut pipe), Some(bytes)) => Some(std::thread::spawn(move || pipe.write_all(&bytes))),
+        _ => None,
+    };
     let shared = Arc::new(Mutex::new(writer));
     let out = child
         .stdout
@@ -112,33 +179,79 @@ fn handle(
         .take()
         .map(|pipe| relay(pipe, &shared, Frame::Err));
     let status = child.wait()?;
-    for copier in [out, err].into_iter().flatten() {
-        copier.join().ok();
-    }
+    let fed = feeder.is_none_or(|feeder| feeder.join().is_ok_and(|written| written.is_ok()));
+    let relayed = [out, err]
+        .into_iter()
+        .flatten()
+        .all(|copier| copier.join().is_ok_and(|copied| copied.is_ok()));
+    let code = if fed && relayed {
+        exit_code(status)
+    } else {
+        RELAY_FAILED
+    };
     let mut writer = shared.lock().map_err(|_| std::io::Error::other("lock"))?;
-    send(&mut *writer, &Frame::Exit(exit_code(status)))
+    send(&mut *writer, &Frame::Exit(code), MAX_FRAME)
 }
 
-/// Sends a child's output line by line, so no character is split.
+/// Sends a child's output in chunks of bytes, unchanged; a read or send that fails is returned,
+/// so the exit code can say the output is not whole.
 fn relay(
-    pipe: impl Read + Send + 'static,
+    mut pipe: impl Read + Send + 'static,
     writer: &Arc<Mutex<UnixStream>>,
     frame: fn(String) -> Frame,
-) -> JoinHandle<()> {
+) -> JoinHandle<std::io::Result<()>> {
     let writer = Arc::clone(writer);
     std::thread::spawn(move || {
-        let mut lines = BufReader::new(pipe);
-        let mut line = Vec::new();
-        while lines
-            .read_until(b'\n', &mut line)
-            .is_ok_and(|read| read > 0)
-        {
-            let text = String::from_utf8_lossy(&line).into_owned();
-            let Ok(mut out) = writer.lock() else { return };
-            if send(&mut *out, &frame(text)).is_err() {
-                return;
+        let mut chunk = vec![0; CHUNK];
+        loop {
+            let read = pipe.read(&mut chunk)?;
+            if read == 0 {
+                return Ok(());
             }
-            line.clear();
+            let mut out = writer.lock().map_err(|_| std::io::Error::other("lock"))?;
+            send(&mut *out, &frame(encode(&chunk[..read])), MAX_FRAME)?;
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server(socket: &Path) -> AgentServer {
+        AgentServer::new(socket.to_owned(), "/bin/false".into(), "x.db".into(), "no")
+    }
+
+    #[test]
+    fn a_regular_file_or_a_link_at_the_socket_path_is_never_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.txt");
+        std::fs::write(&file, "keep me").unwrap();
+        let refused = server(&file).clear_stale_socket();
+        assert!(matches!(refused, Err(AppError::AlreadyExists { .. })));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep me");
+        let link = dir.path().join("agent.sock");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(server(&link).clear_stale_socket().is_err());
+        assert!(std::fs::symlink_metadata(&link).is_ok());
+    }
+
+    #[test]
+    fn a_socket_left_by_a_stopped_agent_is_replaced_and_a_live_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("agent.sock");
+        let live = UnixListener::bind(&socket).unwrap();
+        assert!(server(&socket).clear_stale_socket().is_err());
+        drop(live);
+        // A child forked by another test may hold the closed listener for a moment.
+        let cleared = (0..50).any(|_| {
+            let done = server(&socket).clear_stale_socket().is_ok();
+            if !done {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            done
+        });
+        assert!(cleared);
+        assert!(!socket.exists());
+    }
 }

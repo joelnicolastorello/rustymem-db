@@ -42,6 +42,10 @@ pub enum CredAction {
         /// Only these credentials (by default every one with a stored secret).
         names: Vec<String>,
     },
+    /// The receiving side of `cred handover`: keeps the secret read from standard input exactly
+    /// as given and confirms it on standard output. Run by an older build, not by hand.
+    #[command(hide = true)]
+    Receive { name: String },
     /// Show the newest requests for secrets: when, what asked, for which credential and
     /// command, and whether the secret was handed out. Never shows a secret.
     Log {

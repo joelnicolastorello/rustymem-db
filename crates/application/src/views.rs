@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use rustymem_domain::{
     Activity, Credential, CredentialName, Description, EnvVarName, HeaderLine, Host, HostKeys,
     HttpAuth, HttpMethod, IndexBudget, Memory, MemoryKind, MemoryName, Pin, Port, ResultLimit,
-    SearchText, SecretValue, SessionProgress, Status, Timestamp, TopicName, Username,
+    SearchText, SecretValue, SessionProgress, SettingKey, Status, Timestamp, TopicName, Username,
 };
 
 /// One line of a memory listing.
@@ -70,12 +70,23 @@ pub struct SessionIndex {
     pub budget: IndexBudget,
 }
 
-/// A validated search request.
+/// What a search looks through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SearchScope {
+    /// Memories and credentials, each with its own limit.
+    #[default]
+    Everything,
+    /// Memories only (`rustymem mcp`): credentials never decide the fallback to any word.
+    MemoriesOnly,
+}
+
+/// A validated search request; the limit applies to memories and to credentials apart.
 #[derive(Debug, Clone)]
 pub struct SearchQuery {
     pub text: SearchText,
     pub topic: Option<TopicName>,
     pub limit: ResultLimit,
+    pub scope: SearchScope,
 }
 
 /// Search hits, best first.
@@ -195,6 +206,9 @@ pub struct ImportedMigration {
     pub database_bytes: usize,
     /// Where the previous database was copied, when `--replace` replaced one.
     pub safety_copy: Option<PathBuf>,
+    /// Settings of the bundle that would have weakened a local protection and were kept as
+    /// they were here.
+    pub kept_settings: Vec<SettingKey>,
 }
 
 /// How `cred exec` hands the secret to the program.
@@ -217,8 +231,12 @@ pub enum Integrity {
     /// It was changed outside rustymem, or the key that sealed it is gone: secrets stay locked
     /// until the owner reseals.
     Tampered,
-    /// There is no secret store to keep the key in (headless Linux, a test keychain).
+    /// There is no secret store to keep the key in (headless Linux, a test keychain), and
+    /// nothing was ever sealed.
     Unavailable,
+    /// It was sealed, but the key cannot be read now: handled like a broken seal (approvals
+    /// every time, no `cred exec`, no sealed write) until the key can be read again.
+    Unverified,
 }
 
 /// Whether the log entries still follow each other.
@@ -233,12 +251,13 @@ pub enum LogChain {
     Unsealed,
 }
 
-/// What `cred handover` did: the credentials whose secret the new build now holds, and those
-/// it could not take, which stay with this build.
+/// What a complete `cred handover` did: the credentials whose secret the new build now holds,
+/// and whether the seal was released for the new build to seal again. Nothing moved and nothing
+/// released means there was nothing to do.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HandedOver {
     pub moved: Vec<CredentialName>,
-    pub failed: Vec<CredentialName>,
+    pub released: bool,
 }
 
 /// Where `rustymem ssh` logs in: the credential's stored host, port and user.

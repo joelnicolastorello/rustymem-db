@@ -2,6 +2,7 @@
 
 use rustymem_application::{
     AddMemory, AddMemoryInput, AppError, AppendMemory, MemoryQueries, Search, SearchInput,
+    SearchScope,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -112,12 +113,14 @@ fn with_args<A: DeserializeOwned>(
     run(args).map_err(|error| messages::error(&error))
 }
 
-/// `find`: memories only; credential hits are dropped before rendering.
+/// `find`: memories only, so credentials never change which memories come back; any
+/// credential an index returns anyway is dropped before rendering.
 fn find(ports: &McpPorts<'_>, args: FindArgs) -> Result<String, AppError> {
     let mut results = Search::new(ports.search).run(&SearchInput {
         text: args.query,
         topic: args.topic,
         limit: args.limit,
+        scope: SearchScope::MemoriesOnly,
     })?;
     results.credentials.clear();
     Ok(render::results(&results))
@@ -125,7 +128,7 @@ fn find(ports: &McpPorts<'_>, args: FindArgs) -> Result<String, AppError> {
 
 /// `show`: whole memories.
 fn show(ports: &McpPorts<'_>, args: &ShowArgs) -> Result<String, AppError> {
-    let memories = MemoryQueries::new(ports.memories, ports.clock).show(&args.names)?;
+    let memories = MemoryQueries::new(ports.memories, ports.clock).show(&args.names, ports.work)?;
     Ok(render::memories(&memories))
 }
 
@@ -142,12 +145,18 @@ fn add(ports: &McpPorts<'_>, args: &AddArgs) -> Result<String, AppError> {
     };
     let memory =
         AddMemory::new(ports.memories, ports.topics, ports.work, ports.clock).execute(&input)?;
-    Ok(messages::saved("saved", memory.name.as_str()))
+    Ok(messages::saved(
+        messages::Done::MemorySaved,
+        memory.name.as_str(),
+    ))
 }
 
 /// `append`: a paragraph at the end of a memory.
 fn append(ports: &McpPorts<'_>, args: &AppendArgs) -> Result<String, AppError> {
     let memory = AppendMemory::new(ports.memories, ports.work, ports.clock)
         .execute(&args.name, &args.text)?;
-    Ok(messages::saved("appended", memory.name.as_str()))
+    Ok(messages::saved(
+        messages::Done::MemoryAppended,
+        memory.name.as_str(),
+    ))
 }

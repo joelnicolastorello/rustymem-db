@@ -59,7 +59,7 @@ impl<'a> HttpWithSecret<'a> {
         if input.only_bound && credential.binding != Binding::Bound {
             return Err(AppError::NotApproved(Refusal::Unbound));
         }
-        let Some(host) = credential.host else {
+        let Some(host) = credential.host.clone() else {
             return Err(DomainError::new(Field::Host, Reason::Empty).into());
         };
         if auth == HttpAuth::Basic && credential.username.is_none() {
@@ -75,11 +75,11 @@ impl<'a> HttpWithSecret<'a> {
             method,
             headers,
             auth,
-            username: credential.username,
+            username: credential.username.clone(),
             body: input.body.clone(),
         };
         let secret = RevealSecret::new(self.credentials, self.secrets, self.gate)
-            .for_http(&input.name, label)?;
+            .for_http(&credential, label)?;
         self.client.send(&request, &secret)
     }
 }

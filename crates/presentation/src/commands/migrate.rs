@@ -3,7 +3,10 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use rustymem_application::{AppError, ExportMigration, ImportMigration, MigrationImportInput};
+use rustymem_application::{
+    AppError, ExportMigration, ImportMigration, MigrationExportPorts, MigrationImportInput,
+    MigrationImportPorts,
+};
 use rustymem_domain::{DomainError, Field, Passphrase, Reason};
 use zeroize::Zeroizing;
 
@@ -30,14 +33,14 @@ pub(super) fn run(
 fn export(services: &Services<'_>, args: &MigrateExportArgs) -> Result<String, AppError> {
     let passphrase = read_passphrase(args.passphrase_stdin, true)?;
     let gate = services.gate();
-    let done = ExportMigration::new(
-        services.credentials,
-        services.secrets,
-        services.database,
-        services.archive,
-        &gate,
-    )
-    .execute(&args.file, &passphrase)?;
+    let ports = MigrationExportPorts {
+        credentials: services.credentials,
+        secrets: services.secrets,
+        database: services.database,
+        archive: services.archive,
+        work: services.work,
+    };
+    let done = ExportMigration::new(ports, &gate).execute(&args.file, &passphrase)?;
     Ok(messages::migration_exported(
         &done,
         &args.file.display().to_string(),
@@ -59,13 +62,16 @@ fn import(
             services.clock.now().unix_seconds(),
         ),
     };
-    let done = ImportMigration::new(
-        services.archive,
-        services.database,
-        services.memories,
-        services.credentials,
-        services.secrets,
-    )
+    let done = ImportMigration::new(MigrationImportPorts {
+        archive: services.archive,
+        database: services.database,
+        memories: services.memories,
+        topics: services.topics,
+        credentials: services.credentials,
+        settings: services.settings,
+        secrets: services.secrets,
+        work: services.work,
+    })
     .execute(&input)?;
     Ok(messages::migration_imported(&done))
 }

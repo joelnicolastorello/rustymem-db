@@ -16,17 +16,39 @@ pub const APPROVAL_TERMINAL_HINT: &str = "Type yes to allow; anything else refus
 /// Answers that allow at a terminal.
 pub const APPROVAL_YES: &[&str] = &["yes", "y"];
 
-/// The approval question for one request; it names what will be handed out and to what.
+/// The approval question for one request; it names what will be handed out and to what, and
+/// for how long the answer will be reused.
 #[must_use]
-pub fn approval_question(request: &SecretRequest) -> String {
+pub fn approval_question(request: &SecretRequest, reuse_minutes: u32) -> String {
     let name = request
         .credential
         .as_ref()
         .map_or("?", CredentialName::as_str);
     let wants = wants(request, name);
+    let reuse = reuse_note(request, name, reuse_minutes);
     format!(
-        "A command on this computer asked rustymem to {wants}. Allow it? If you did not expect this, choose {APPROVAL_DENY}."
+        "A command on this computer asked rustymem to {wants}.{reuse} Allow it? If you did not expect this, choose {APPROVAL_DENY}."
     )
+}
+
+// What a remembered approval will also cover, when it will be remembered.
+fn reuse_note(request: &SecretRequest, name: &str, minutes: u32) -> String {
+    if minutes == 0 {
+        return String::new();
+    }
+    format!(
+        " Allowing it also lets the same kind of use ({}) of the credential {name} through without asking for the next {minutes} minutes.",
+        request.action.as_str()
+    )
+}
+
+// The warning added when a shown command was cut.
+fn cut_note(command: Option<&CommandLine>) -> &'static str {
+    if command.is_some_and(CommandLine::is_cut) {
+        " (cut: the command is longer than shown; if unsure, deny)"
+    } else {
+        ""
+    }
 }
 
 // What the request would do, for the approval question.
@@ -36,22 +58,18 @@ fn wants(request: &SecretRequest, name: &str) -> String {
         SecretAction::Exec => {
             let command = request.command.as_ref();
             let shown = command.map_or("?", CommandLine::as_str);
-            let cut = if command.is_some_and(CommandLine::is_cut) {
-                " (cut: the command is longer; if unsure, deny)"
-            } else {
-                ""
-            };
+            let cut = cut_note(command);
             format!("give the secret of the credential {name} to this command: {shown}{cut}")
         }
-        SecretAction::MigrateExport => {
-            "seal every stored secret into a migration bundle".to_owned()
-        }
-        SecretAction::DisableConfirm => {
-            "stop asking before secrets are handed out (reveal-confirm off)".to_owned()
-        }
+        SecretAction::MigrateExport
+        | SecretAction::DisableConfirm
+        | SecretAction::EnableExec
+        | SecretAction::WidenWindow
+        | SecretAction::Reseal => wants_for_all(request.action).to_owned(),
         SecretAction::Ssh => {
             let shown = request.command.as_ref().map_or("?", CommandLine::as_str);
-            format!("log in with the credential {name} and run: {shown}")
+            let cut = cut_note(request.command.as_ref());
+            format!("log in with the credential {name} and run: {shown}{cut}")
         }
         SecretAction::Unbind => {
             format!("unbind the credential {name}, so any program `cred exec` starts may get it")
@@ -64,20 +82,35 @@ fn wants(request: &SecretRequest, name: &str) -> String {
         }
         SecretAction::Http => {
             let shown = request.command.as_ref().map_or("?", CommandLine::as_str);
-            format!("send the secret of the credential {name} with this request: {shown}")
+            let cut = cut_note(request.command.as_ref());
+            format!("send the secret of the credential {name} with this request: {shown}{cut}")
         }
         SecretAction::Repin => {
             format!("replace or clear the pinned ssh host keys of the credential {name}")
         }
-        SecretAction::EnableExec => {
-            "let `cred exec` give secrets to programs again (exec on)".to_owned()
+        SecretAction::Manage => {
+            let change = request.command.as_ref().map_or("?", CommandLine::as_str);
+            let cut = cut_note(request.command.as_ref());
+            format!(
+                "let an assistant change the credential {name}, which has a secret: {change}{cut}"
+            )
         }
+    }
+}
+
+// What a request about every secret or a setting would do, for the approval question.
+const fn wants_for_all(action: SecretAction) -> &'static str {
+    match action {
+        SecretAction::MigrateExport => "seal every stored secret into a migration bundle",
+        SecretAction::DisableConfirm => {
+            "stop asking before secrets are handed out (reveal-confirm off)"
+        }
+        SecretAction::EnableExec => "let `cred exec` give secrets to programs again (exec on)",
         SecretAction::WidenWindow => {
             "let one approval cover more minutes of later uses (a longer approval-window)"
-                .to_owned()
         }
-        SecretAction::Reseal => {
-            "seal the current security settings and credentials as yours; allow it only right after you ran `rustymem cred seal`".to_owned()
+        _ => {
+            "seal the current security settings and credentials as yours; allow it only right after you ran `rustymem cred seal`"
         }
     }
 }
@@ -92,7 +125,7 @@ pub(crate) const fn not_approved(refusal: Refusal) -> &'static str {
             "secret not handed out: there is no way to ask the owner here (no Touch ID or password prompt, dialog or terminal); run the command at the computer itself"
         }
         Refusal::NotTerminal => {
-            "secret not printed: `cred show --reveal` prints only to a terminal, for a person; assistants and scripts use `rustymem cred exec NAME --env VAR -- PROGRAM`, which never shows the secret"
+            "secret not printed: `cred show --reveal` prints only to a terminal, for a person; assistants and scripts use `rustymem ssh`, `rustymem http` or `rustymem cred exec NAME --env VAR -- PROGRAM`; `cred exec` gives the whole secret to that program and only masks it where it appears as is in its output (not when shorter than four bytes, nor encoded or transformed)"
         }
         Refusal::Program => {
             "secret not handed out: `cred exec` never gives a secret to a shell, an interpreter, a wrapper or a program that prints its environment; name the program that uses it (for example `sshpass -e ssh`, `psql` or `curl`)"
@@ -113,13 +146,25 @@ pub(crate) const fn not_approved(refusal: Refusal) -> &'static str {
 }
 
 /// The reason in the macOS owner prompt, which reads "rustymem is trying to ..." and asks for
-/// Touch ID or the login password.
+/// Touch ID or the login password; a cut command and a reused approval are said too.
 #[must_use]
-pub fn owner_reason(request: &SecretRequest) -> String {
+pub fn owner_reason(request: &SecretRequest, reuse_minutes: u32) -> String {
     let name = request
         .credential
         .as_ref()
         .map_or("?", CredentialName::as_str);
+    let mut reason = owner_action(request, name);
+    reason.push_str(cut_note(request.command.as_ref()));
+    if reuse_minutes > 0 {
+        reason.push_str(", and allow the same for ");
+        reason.push_str(&reuse_minutes.to_string());
+        reason.push_str(" minutes without asking");
+    }
+    reason
+}
+
+// What the request would do, in the words of the macOS owner prompt.
+fn owner_action(request: &SecretRequest, name: &str) -> String {
     match request.action {
         SecretAction::Reveal => format!("show the password of the credential {name} on screen"),
         SecretAction::Exec => {
@@ -149,6 +194,10 @@ pub fn owner_reason(request: &SecretRequest) -> String {
         SecretAction::EnableExec => "let programs receive passwords again".to_owned(),
         SecretAction::WidenWindow => "remember approvals for longer".to_owned(),
         SecretAction::Reseal => "seal the security settings as yours".to_owned(),
+        SecretAction::Manage => {
+            let change = request.command.as_ref().map_or("?", CommandLine::as_str);
+            format!("let an assistant change the credential {name}: {change}")
+        }
     }
 }
 
@@ -183,28 +232,43 @@ pub(crate) fn secret_use_line(entry: &SecretUse) -> String {
     )
 }
 
-/// What `cred handover` did; `released` says the seal was given up for the new build.
-pub(crate) fn handed_over(outcome: &HandedOver, released: bool) -> String {
-    let names = |list: &[CredentialName]| {
-        list.iter()
-            .map(CredentialName::as_str)
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+/// What a complete `cred handover` did; `released` says the seal went to no build.
+pub(crate) fn handed_over(outcome: &HandedOver) -> String {
     let moved = format!("secrets handed over: {}\n", outcome.moved.len());
-    if outcome.failed.is_empty() && !released {
-        return moved;
-    }
-    if outcome.failed.is_empty() {
-        return format!(
+    if outcome.released {
+        format!(
             "{moved}the seal now belongs to no build: run `rustymem cred seal` with the new one\n"
-        );
+        )
+    } else {
+        moved
     }
+}
+
+/// A handover that left secrets with this build; the names are what the install scripts read.
+/// Then one `pending NAME` line per secret left, for scripts (`rekey-keychain-macos.sh`).
+pub(crate) fn handover_incomplete(moved: usize, left: &[String]) -> String {
+    let mut text = format!(
+        "secrets handed over: {moved}; not taken by the new build, still with this one: {}; run `cred handover --to BINARY NAME...` again for them (the seal stays with this build)",
+        left.join(", ")
+    );
+    for name in left {
+        text.push_str("\npending ");
+        text.push_str(name);
+    }
+    text
+}
+
+/// Stored secrets the keychain did not give back.
+pub(crate) fn secrets_missing(names: &[String]) -> String {
     format!(
-        "{moved}not taken by the new build, still with this one: {}; run `cred handover --to BINARY NAME...` again for them\n",
-        names(&outcome.failed)
+        "marked as stored but missing from the system keychain: {}; nothing was written (store each again with `cred add NAME --secret-stdin`, or remove it)",
+        names.join(", ")
     )
 }
+
+/// Another command changed the same data meanwhile.
+pub(crate) const CONFLICT: &str =
+    "another rustymem command changed the same data meanwhile; nothing was changed, run this again";
 
 /// What `cred bind` did.
 pub(crate) fn binding_changed(credential: &Credential) -> String {
@@ -223,3 +287,40 @@ pub const AGENT_REFUSED: &str = "rustymem: not run: through `rustymem agent` a s
 pub const AGENT_NOT_UTF8: &str = "arguments must be UTF-8 to reach rustymem agent";
 /// `rustymem agent` on Windows.
 pub const AGENT_UNIX_ONLY: &str = "rustymem agent runs on macOS and Linux";
+/// A release build was given the folder keychain of the tests; it refuses rather than use the
+/// real keychain in its place.
+pub const TEST_VAULT_UNSUPPORTED: &str = "RUSTYMEM_TEST_VAULT is set, but only development builds can use a test keychain; unset it to use the system keychain";
+/// A test keychain together with an agent socket: the agent would use its own database and
+/// keychain, so nothing runs.
+pub const TEST_VAULT_WITH_AGENT: &str = "RUSTYMEM_TEST_VAULT and RUSTYMEM_AGENT are both set; the agent would use its own database and keychain, so nothing was run";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn exec(command: CommandLine) -> SecretRequest {
+        SecretRequest {
+            action: SecretAction::Exec,
+            credential: Some(CredentialName::new("box").unwrap()),
+            command: Some(command),
+        }
+    }
+
+    #[test]
+    fn a_reused_approval_says_for_how_long_and_for_what() {
+        let request = exec(CommandLine::from_parts(["psql", "-h", "db"]));
+        let question = approval_question(&request, 30);
+        assert!(question.contains("next 30 minutes"), "{question}");
+        assert!(question.contains("box"), "{question}");
+        assert!(!approval_question(&request, 0).contains("minutes"));
+        assert!(owner_reason(&request, 30).contains("30 minutes"));
+    }
+
+    #[test]
+    fn a_cut_command_is_announced_in_the_owner_prompt_too() {
+        let long = "a".repeat(300);
+        let request = exec(CommandLine::from_parts(["sh", "-c", &long]));
+        assert!(owner_reason(&request, 0).contains("cut"));
+        assert!(approval_question(&request, 0).contains("cut"));
+    }
+}

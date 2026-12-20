@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use rustymem_domain::{BackupDir, DailyBackupName, expired_backups};
+use rustymem_domain::{BackupDir, BackupOwner, DailyBackupName, expired_backups};
 
 use crate::error::AppError;
 use crate::ports::{BackupFolder, Clock, DatabaseBackup, SettingsRepository};
@@ -43,21 +43,27 @@ impl<'a> RunDailyBackup<'a> {
         }
     }
 
-    /// Writes today's copy once, then keeps only the newest backups the settings allow; a copy
-    /// that another session wrote first counts as done.
-    pub fn execute(&self) -> Result<DailyBackupOutcome, AppError> {
+    /// Writes today's copy once into this database's own folder (`owner`) inside the backup
+    /// folder, then keeps only the newest of its backups the settings allow; nothing of another
+    /// database is looked at. A copy that another session wrote first counts as done; a name
+    /// taken by anything that is not a backup is an error and is left alone.
+    pub fn execute(&self, owner: &BackupOwner) -> Result<DailyBackupOutcome, AppError> {
         let policy = self.settings.load()?.backup;
         let BackupDir::Folder(folder) = &policy.dir else {
             return Ok(DailyBackupOutcome::Off);
         };
-        let dir = PathBuf::from(folder);
+        let dir = PathBuf::from(folder).join(owner.as_str());
         let today = DailyBackupName::of_day(self.clock.now());
         let mut backups = self.folder.daily_backups(&dir)?;
         if backups.contains(&today) {
             return Ok(DailyBackupOutcome::AlreadyDone);
         }
         match self.database.copy_to(&dir.join(today.as_str())) {
-            Err(AppError::AlreadyExists { .. }) => return Ok(DailyBackupOutcome::AlreadyDone),
+            Err(AppError::AlreadyExists { .. })
+                if self.folder.daily_backups(&dir)?.contains(&today) =>
+            {
+                return Ok(DailyBackupOutcome::AlreadyDone);
+            }
             other => other?,
         }
         backups.push(today);
@@ -85,6 +91,8 @@ mod tests {
         settings: Settings,
         names: RefCell<Vec<DailyBackupName>>,
         copies: RefCell<Vec<PathBuf>>,
+        /// Today's name is taken by something that is not a backup (a folder).
+        taken: RefCell<bool>,
     }
 
     impl SettingsRepository for Fakes {
@@ -98,11 +106,23 @@ mod tests {
 
     impl DatabaseBackup for Fakes {
         fn copy_to(&self, file: &Path) -> Result<(), AppError> {
+            if file.ends_with("memory-2026-12-16.db") && *self.taken.borrow() {
+                return Err(AppError::AlreadyExists {
+                    entity: crate::error::Entity::File,
+                    name: file.display().to_string(),
+                });
+            }
             self.copies.borrow_mut().push(file.to_path_buf());
             Ok(())
         }
         fn snapshot(&self) -> Result<Vec<u8>, AppError> {
             Ok(Vec::new())
+        }
+        fn inspect(&self, _: &[u8]) -> Result<Vec<rustymem_domain::CredentialName>, AppError> {
+            Ok(Vec::new())
+        }
+        fn change_mark(&self) -> Result<i64, AppError> {
+            Ok(0)
         }
         fn restore(&self, _: &[u8]) -> Result<(), AppError> {
             Ok(())
@@ -139,12 +159,17 @@ mod tests {
                     .collect(),
             ),
             copies: RefCell::new(Vec::new()),
+            taken: RefCell::new(false),
         }
+    }
+
+    fn owner() -> BackupOwner {
+        BackupOwner::of_database("/home/a/memory.db")
     }
 
     fn run(fakes: &Fakes) -> DailyBackupOutcome {
         RunDailyBackup::new(fakes, fakes, fakes, fakes)
-            .execute()
+            .execute(&owner())
             .unwrap()
     }
 
@@ -158,7 +183,7 @@ mod tests {
         assert_eq!(run(&fakes), DailyBackupOutcome::Written { removed: 1 });
         assert_eq!(
             *fakes.copies.borrow(),
-            [folder.join("memory-2026-12-16.db")]
+            [folder.join(owner().as_str()).join("memory-2026-12-16.db")]
         );
         fakes
             .names
@@ -173,5 +198,14 @@ mod tests {
         let fakes = fakes("off", &[]);
         assert_eq!(run(&fakes), DailyBackupOutcome::Off);
         assert!(fakes.copies.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_name_taken_by_something_else_is_an_error_not_a_backup() {
+        let folder = std::env::temp_dir().join("backups");
+        let fakes = fakes(folder.to_str().unwrap(), &[]);
+        *fakes.taken.borrow_mut() = true;
+        let failed = RunDailyBackup::new(&fakes, &fakes, &fakes, &fakes).execute(&owner());
+        assert!(matches!(failed, Err(AppError::AlreadyExists { .. })));
     }
 }

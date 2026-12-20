@@ -85,7 +85,7 @@ pub(super) fn doctor(
     text.push_str(messages::seal_line(services.integrity.integrity()?));
     text.push_str(&messages::log_chain(services.integrity.log_chain()?));
     text.push_str(&messages::index_usage(used, budget));
-    let (backups, backup_warning) = backups_report(services, &settings);
+    let (backups, backup_warning) = backups_report(services, environment, &settings);
     text.push_str(&backups);
     text.push_str(&render::settings(&settings));
     if index.budget.is_nearly_full(used) {
@@ -100,7 +100,7 @@ pub(super) fn doctor(
 /// The keychain line from a real round trip, the sandbox hint when it failed inside the Codex
 /// sandbox, and the signature line of the running binary.
 fn keychain_report(services: &Services<'_>, environment: &Environment) -> Result<String, AppError> {
-    let probe = ProbeKeychain::new(services.secrets, services.clock).execute()?;
+    let probe = ProbeKeychain::new(services.probe_secrets, services.clock).execute()?;
     let mut text = messages::keychain(&probe, environment.codex_sandbox);
     text.push_str(&messages::signature(&services.signatures.inspect()));
     Ok(text)
@@ -108,14 +108,19 @@ fn keychain_report(services: &Services<'_>, environment: &Environment) -> Result
 
 /// The backups line (how many daily backups there are and which is the latest; a read error is
 /// shown, not raised) and, when backups are on and the newest is old or missing, a warning.
-fn backups_report(services: &Services<'_>, settings: &Settings) -> (String, String) {
+fn backups_report(
+    services: &Services<'_>,
+    environment: &Environment,
+    settings: &Settings,
+) -> (String, String) {
     let BackupDir::Folder(folder) = &settings.backup.dir else {
         return (messages::BACKUPS_OFF.to_owned(), String::new());
     };
-    match services.backups.daily_backups(&PathBuf::from(folder)) {
+    let own = PathBuf::from(folder).join(environment.backup_owner.as_str());
+    match services.backups.daily_backups(&own) {
         Ok(names) => {
             let latest = names.iter().max().map(DailyBackupName::as_str);
-            let line = messages::backups(folder, names.len(), latest);
+            let line = messages::backups(&own.display().to_string(), names.len(), latest);
             let warning = if backups_are_stale(&names, services.clock.now()) {
                 messages::backup_stale(latest)
             } else {

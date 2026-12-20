@@ -66,6 +66,9 @@ pub enum SecretAction {
     WidenWindow,
     /// `doctor --reseal` accepted the current settings and credentials as the owner's.
     Reseal,
+    /// An assistant, through `rustymem agent`, changed the destination, the binding or the
+    /// secret of a credential that has a secret (decision 0026).
+    Manage,
 }
 
 impl SecretAction {
@@ -86,7 +89,7 @@ impl SecretAction {
     }
 
     /// Every action, for parsing.
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Reveal,
         Self::Exec,
         Self::MigrateExport,
@@ -99,6 +102,7 @@ impl SecretAction {
         Self::EnableExec,
         Self::WidenWindow,
         Self::Reseal,
+        Self::Manage,
     ];
 
     /// Parses a stored action name.
@@ -125,6 +129,7 @@ impl SecretAction {
             Self::EnableExec => "enable-exec",
             Self::WidenWindow => "widen-window",
             Self::Reseal => "reseal",
+            Self::Manage => "manage",
         }
     }
 }
@@ -191,11 +196,13 @@ pub struct CommandLine {
 }
 
 impl CommandLine {
-    /// Joins the program and its arguments with single spaces and cleans them.
+    /// Joins the program and its arguments with single spaces and cleans them; an argument that
+    /// is empty or holds a space or a quote is shown in single quotes, as a shell would take it,
+    /// so the boundaries between arguments stay visible.
     #[must_use]
     pub fn from_parts<'a>(parts: impl IntoIterator<Item = &'a str>) -> Self {
-        let joined = parts.into_iter().collect::<Vec<_>>().join(" ");
-        Self::from_text(&joined)
+        let shown: Vec<String> = parts.into_iter().map(quoted).collect();
+        Self::from_text(&shown.join(" "))
     }
 
     /// Cleans a command line already joined, such as a stored one.
@@ -228,6 +235,19 @@ impl CommandLine {
     }
 }
 
+/// One argument as a shell would read it back: bare when that is unambiguous, else quoted.
+fn quoted(part: &str) -> String {
+    let plain = !part.is_empty()
+        && !part
+            .chars()
+            .any(|c| c.is_whitespace() || c == '\'' || c == '"');
+    if plain {
+        part.to_owned()
+    } else {
+        format!("'{}'", part.replace('\'', "'\\''"))
+    }
+}
+
 /// One character as it may be shown: spaces stay, safe printable ASCII stays, the rest is `?`.
 fn clean_character(character: char) -> char {
     if character.is_whitespace() {
@@ -248,6 +268,57 @@ pub struct SecretRequest {
     pub credential: Option<CredentialName>,
     /// Only for `cred exec`: the program and its arguments.
     pub command: Option<CommandLine>,
+}
+
+impl SecretRequest {
+    /// The request as the log keeps it: the dialog shows the whole command, the log only what
+    /// identifies it. `cred exec` keeps the program and `rustymem ssh` the destination, with the
+    /// count of the other words; `rustymem http` keeps the method and the URL without user,
+    /// query or fragment, which may carry data the caller put there.
+    #[must_use]
+    pub fn for_log(self) -> Self {
+        let kept = match self.action {
+            SecretAction::Exec => 1,
+            SecretAction::Ssh => 2,
+            SecretAction::Http => 0,
+            _ => return self,
+        };
+        let command = self.command.as_ref().map(|command| {
+            let words: Vec<&str> = command.as_str().split(' ').collect();
+            let text = if kept == 0 {
+                words
+                    .iter()
+                    .take(2)
+                    .map(|word| bare_url(word))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            } else if words.len() > kept {
+                let left = words.len() - kept;
+                format!("{} [{left} more words not logged]", words[..kept].join(" "))
+            } else {
+                words.join(" ")
+            };
+            CommandLine::from_text(&text)
+        });
+        Self { command, ..self }
+    }
+}
+
+/// A URL without its user part, query or fragment; other words come back as they are.
+fn bare_url(word: &str) -> String {
+    let Some((scheme, rest)) = word.split_once("://") else {
+        return word.to_owned();
+    };
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    if path.is_empty() && !rest.contains('/') {
+        format!("{scheme}://{host}")
+    } else {
+        format!("{scheme}://{host}/{path}")
+    }
 }
 
 /// A logged request with its moment and outcome.
@@ -278,13 +349,53 @@ mod tests {
     #[test]
     fn command_lines_are_cleaned_joined_and_cut() {
         let shown = CommandLine::from_parts(["/usr/bin/psql", "-h", "db  host", "x<y>&\u{e9}"]);
-        assert_eq!(shown.as_str(), "/usr/bin/psql -h db host x?y???");
+        assert_eq!(shown.as_str(), "/usr/bin/psql -h 'db host' x?y???");
+        let bounds = CommandLine::from_parts(["printf", "a b", "", "it's"]);
+        assert_eq!(bounds.as_str(), r"printf 'a b' '' 'it'\''s'");
         assert!(!shown.is_cut());
         let long = CommandLine::from_parts(["sh", "-c", &"a".repeat(300)]);
         assert!(long.is_cut());
         assert_eq!(long.as_str().chars().count(), 200);
         assert_eq!(CommandLine::from_text("\n\t").as_str(), "?");
         assert_eq!(CommandLine::from_text("a\tb\nc").as_str(), "a b c");
+    }
+
+    #[test]
+    fn the_log_keeps_no_free_arguments_or_url_data() {
+        let request = |action, command: &str| SecretRequest {
+            action,
+            credential: None,
+            command: Some(CommandLine::from_text(command)),
+        };
+        let logged = |action, command| {
+            request(action, command)
+                .for_log()
+                .command
+                .unwrap()
+                .as_str()
+                .to_owned()
+        };
+        assert_eq!(
+            logged(SecretAction::Exec, "psql -c select-token-123"),
+            "psql [2 more words not logged]"
+        );
+        assert_eq!(
+            logged(SecretAction::Ssh, "ssh root@10.0.0.5 echo private"),
+            "ssh root@10.0.0.5 [2 more words not logged]"
+        );
+        assert_eq!(
+            logged(
+                SecretAction::Http,
+                "GET https://me:pw@api.example/v1/x?key=abc#frag"
+            ),
+            "GET https://api.example/v1/x"
+        );
+        assert_eq!(
+            logged(SecretAction::Http, "GET https://api.example?k=1"),
+            "GET https://api.example"
+        );
+        assert_eq!(logged(SecretAction::Exec, "/usr/bin/true"), "/usr/bin/true");
+        assert_eq!(logged(SecretAction::Repin, "pin box"), "pin box");
     }
 
     #[test]

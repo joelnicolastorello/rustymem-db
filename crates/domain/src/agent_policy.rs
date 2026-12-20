@@ -15,12 +15,12 @@ const COMMANDS: [&str; 16] = [
 /// `cred` subcommands the agent runs.
 const CRED: [&str; 6] = ["add", "show", "list", "log", "bind", "pin"];
 
-/// Whether the agent runs a forwarded command, and if so whether it needs standard input.
+/// Whether the agent runs a forwarded command. What it reads from standard input is decided by
+/// the caller from the parsed command, not from the words here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentVerdict {
-    /// Run it; `stdin` says whether the command reads standard input (a hook's JSON or a new
-    /// secret), so the caller sends it along.
-    Run { stdin: bool },
+    /// Run it.
+    Run,
     /// Never run it through the agent.
     Refuse,
 }
@@ -53,17 +53,11 @@ pub fn agent_verdict(args: &[String]) -> AgentVerdict {
         "config" => next.is_none_or(|sub| sub == "get"),
         _ => true,
     };
-    if !allowed {
-        return AgentVerdict::Refuse;
+    if allowed {
+        AgentVerdict::Run
+    } else {
+        AgentVerdict::Refuse
     }
-    let body_from_stdin =
-        own.windows(2).any(|pair| pair == ["--body", "-"]) || own.contains(&"--body=-");
-    let stdin = command == "hook"
-        || body_from_stdin
-        || (command == "http" && own.contains(&"--data-stdin"))
-        || (command == "cred"
-            && (own.contains(&"--secret-stdin") || own.contains(&"--keys-stdin")));
-    AgentVerdict::Run { stdin }
 }
 
 #[cfg(test)]
@@ -89,19 +83,19 @@ mod tests {
             "config get autosave",
             "ssh box -- uptime --db",
         ] {
-            assert_eq!(verdict(line), AgentVerdict::Run { stdin: false }, "{line}");
+            assert_eq!(verdict(line), AgentVerdict::Run, "{line}");
         }
     }
 
     #[test]
-    fn hooks_and_new_secrets_bring_standard_input() {
-        assert_eq!(verdict("hook stop"), AgentVerdict::Run { stdin: true });
+    fn hooks_new_secrets_and_bodies_run() {
         for line in [
+            "hook stop",
             "cred add box --secret-stdin",
-            "add note -d x --body -",
-            "edit note --body=-",
+            "add note -d x -b -",
+            "append note -",
         ] {
-            assert_eq!(verdict(line), AgentVerdict::Run { stdin: true }, "{line}");
+            assert_eq!(verdict(line), AgentVerdict::Run, "{line}");
         }
     }
 

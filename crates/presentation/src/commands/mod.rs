@@ -16,6 +16,7 @@ use rustymem_application::{
     SecretUseLog, SecretVault, SessionRepository, SettingsRepository, SignatureInspector,
     SshConnector, TopicRepository, TranscriptReader, UnitOfWork,
 };
+use rustymem_domain::{BackupOwner, DomainError, Field, Reason};
 
 use crate::cli::{Cli, Command, CredAction, HookEvent};
 use crate::mcp::McpPorts;
@@ -30,6 +31,10 @@ pub struct Services<'a> {
     pub search: &'a dyn SearchIndex,
     pub credentials: &'a dyn CredentialRepository,
     pub secrets: &'a dyn SecretVault,
+    /// A vault of its own for the `doctor` round trip, apart from the credentials' secrets.
+    pub probe_secrets: &'a dyn SecretVault,
+    /// A vault of its own for the copies `cred handover` keeps until the new build has a secret.
+    pub hold_secrets: &'a dyn SecretVault,
     pub settings: &'a dyn SettingsRepository,
     pub sessions: &'a dyn SessionRepository,
     pub transcripts: &'a dyn TranscriptReader,
@@ -55,8 +60,11 @@ pub struct Services<'a> {
 impl<'a> Services<'a> {
     /// The gate every secret passes through.
     pub(crate) fn gate(&self) -> SecretGate<'a> {
-        SecretGate::new(self.settings, self.approver, self.secret_log, self.clock)
-            .guarded(self.integrity, self.grants)
+        SecretGate::new(self.settings, self.approver, self.secret_log, self.clock).guarded(
+            self.integrity,
+            self.grants,
+            self.work,
+        )
     }
 }
 
@@ -69,12 +77,14 @@ pub struct Environment {
     pub codex_sandbox: bool,
     /// The command came from a sandboxed assistant through `rustymem agent`.
     pub via_agent: bool,
+    /// The folder of this database's daily backups inside the backup folder.
+    pub backup_owner: BackupOwner,
 }
 
 /// Runs a command, prints its output and returns the exit code; hooks always exit with 0.
 pub fn run(cli: &Cli, services: &Services<'_>, environment: &Environment) -> ExitCode {
     if let Command::Hook { event } = &cli.command {
-        return hooks::run(*event, services);
+        return hooks::run(*event, services, environment);
     }
     if let Command::Mcp = &cli.command {
         return crate::mcp::run(&McpPorts {
@@ -204,7 +214,9 @@ fn execute(
         Command::Rm { name, purge } => memories::remove(services, name, *purge),
         Command::Restore { name } => memories::restore(services, name),
         Command::Topics { action } => catalog::topics(services, action.as_ref(), json),
-        Command::Cred { action } => catalog::credentials(services, action, json),
+        Command::Cred { action } => {
+            catalog::credentials(services, action, json, environment.via_agent)
+        }
         Command::Config { action } => catalog::config(services, action.as_ref(), json),
         Command::Import(args) => transfer::import(services, args),
         Command::Export { dir } => transfer::export(services, dir),
@@ -242,23 +254,32 @@ pub(crate) fn report(text: &str) {
     writeln!(stderr, "rustymem: {text}").unwrap_or_default();
 }
 
-/// Reads at most 1 MiB of standard input; a terminal gives an empty text.
+/// Reads at most 1 MiB of standard input; a terminal gives an empty text, and more than the
+/// limit is refused instead of being cut.
 pub(crate) fn piped_input() -> Result<String, AppError> {
     let stdin = std::io::stdin();
     if stdin.is_terminal() {
         return Ok(String::new());
     }
+    let bytes = read_limited(stdin.lock(), MAX_STDIN_BYTES, Field::Body)?;
+    String::from_utf8(bytes).map_err(|_| AppError::Files {
+        detail: "standard input is not UTF-8".to_owned(),
+    })
+}
+
+/// Reads at most `limit` bytes; one byte more fails as too long for `field`.
+pub(crate) fn read_limited(from: impl Read, limit: u64, field: Field) -> Result<Vec<u8>, AppError> {
     let mut bytes = Vec::new();
-    stdin
-        .lock()
-        .take(MAX_STDIN_BYTES)
+    from.take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|error| AppError::Files {
             detail: error.to_string(),
         })?;
-    String::from_utf8(bytes).map_err(|_| AppError::Files {
-        detail: "standard input is not UTF-8".to_owned(),
-    })
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
+        let max = usize::try_from(limit).unwrap_or(usize::MAX);
+        return Err(DomainError::new(field, Reason::TooLong { max }).into());
+    }
+    Ok(bytes)
 }
 
 /// A secret from standard input, or typed at a terminal without echo.
@@ -271,11 +292,60 @@ pub(crate) fn secret_input(name: &str) -> Result<String, AppError> {
     })
 }
 
-/// A text argument where `-` means standard input.
+/// A text argument where `-` means standard input; `-` with nothing on standard input is an
+/// error, so a missing input never empties a body or appends nothing as a success.
 pub(crate) fn text_or_stdin(value: &str) -> Result<String, AppError> {
-    if value == "-" {
-        piped_input()
+    if value != "-" {
+        return Ok(value.to_owned());
+    }
+    let text = piped_input()?;
+    if text.trim().is_empty() {
+        return Err(DomainError::new(Field::Body, Reason::Empty).into());
+    }
+    Ok(text)
+}
+
+/// What a command forwarded to `rustymem agent` reads from standard input, read here from the
+/// parsed command: a new secret without echo at a terminal, a body or paragraph given as `-`,
+/// host keys, a request body, or a hook's JSON. `None` when the command reads nothing.
+pub fn forwarded_input(cli: &Cli) -> Result<Option<String>, AppError> {
+    let dash = |value: Option<&str>| value == Some("-");
+    let reads = match &cli.command {
+        Command::Cred {
+            action: CredAction::Add(args),
+        } if args.secret_stdin => return secret_input(&args.name).map(Some),
+        Command::Hook { .. }
+        | Command::Http {
+            data_stdin: true, ..
+        }
+        | Command::Cred {
+            action: CredAction::Pin {
+                keys_stdin: true, ..
+            },
+        } => true,
+        Command::Add(args) => dash(args.body.as_deref()),
+        Command::Edit(args) => dash(args.body.as_deref()),
+        Command::Append { text, .. } => text == "-",
+        _ => false,
+    };
+    if reads {
+        piped_input().map(Some)
     } else {
-        Ok(value.to_owned())
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_over_the_limit_is_refused_instead_of_cut() {
+        assert_eq!(
+            read_limited(&b"12345"[..], 5, Field::Body).unwrap(),
+            b"12345"
+        );
+        let over = read_limited(&b"123456"[..], 5, Field::HttpRequest);
+        assert!(matches!(over, Err(AppError::Invalid(_))));
     }
 }

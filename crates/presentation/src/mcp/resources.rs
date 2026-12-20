@@ -1,6 +1,6 @@
 //! The `rustymem://index` resource: the compact session index.
 
-use rustymem_application::{AppError, MemoryFilter, SessionIndex};
+use rustymem_application::memory_index;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -34,21 +34,11 @@ pub(super) fn read(ports: &McpPorts<'_>, params: Value) -> Result<Value, RpcErro
     if uri != INDEX_URI {
         return Err(RpcError::new(INVALID_PARAMS, text::UNKNOWN_RESOURCE));
     }
-    let index = session_index(ports)
+    let index = memory_index(ports.memories, ports.topics, ports.settings)
         .map_err(|error| RpcError::new(INTERNAL_ERROR, messages::error(&error)))?;
     Ok(json!({"contents": [{
         "uri": INDEX_URI,
         "mimeType": "text/plain",
         "text": render::index(&index),
     }]}))
-}
-
-// The index without a working folder, so it needs no credential port.
-fn session_index(ports: &McpPorts<'_>) -> Result<SessionIndex, AppError> {
-    Ok(SessionIndex {
-        pinned: ports.memories.summaries(&MemoryFilter::Pinned)?,
-        here: None,
-        topics: ports.topics.list()?,
-        budget: ports.settings.load()?.index_budget,
-    })
 }

@@ -6,6 +6,8 @@ mod agent;
 mod approval;
 mod backup_files;
 mod clock;
+#[cfg(debug_assertions)]
+mod folder_vault;
 mod integrity;
 mod keychain;
 mod markdown;
@@ -21,7 +23,9 @@ pub use agent::{AGENT_VARIABLE, AgentServer, CALLER_AGENT, CALLER_VARIABLE, forw
 pub use approval::{ApprovalChannels, ApprovalWording, SystemApprover};
 pub use backup_files::BackupFiles;
 pub use clock::SystemClock;
-pub use integrity::SealKeeper;
+#[cfg(debug_assertions)]
+pub use folder_vault::FolderVault;
+pub use integrity::{SEAL_SERVICE, SealKeeper};
 pub use keychain::KeyringVault;
 pub use markdown::MarkdownFiles;
 pub use migration::BundleFiles;
