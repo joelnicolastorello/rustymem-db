@@ -5,7 +5,10 @@ why things are the way they are.
 
 ## Not tried yet
 
-- A real Linux or Windows machine. The CI tests cover the code on both systems, with stand-in
+- Tested on a real Windows 11 machine (0.9.1, 2026-12-21): install.ps1, doctor, Credential Manager
+  round trip, memories, search, `cred add`, the approval dialog, the `cred exec` shell block and
+  `rustymem http` all work. Still untried: a real Linux machine.
+- (Older note) A real Linux or Windows machine. The CI tests cover the code on both systems, with stand-in
   programs for the dialogs, but nobody has used the real keychains (Secret Service, Windows
   Credential Manager), the real dialogs (zenity, kdialog, the Windows message box, including the
   two-minute kill), `scripts/install.sh` on Linux or `scripts/install.ps1`.
@@ -15,6 +18,10 @@ why things are the way they are.
 
 ## To do
 
+- Search by meaning (asked by the Windows tester, 2026-12-21): today `find` is keyword search, so
+  `despliegue` does not match `despliega`. Cheapest step first: stemming or prefix matching in the
+  existing index; then, only if that is not enough, local embeddings (needs a model file, a new
+  dependency and a decision on size and offline use).
 - Try the versioned keychain entries (decision 0029) on the real macOS keychain before 0.9.0 is
   installed over real secrets: a 0.8.2 → 0.9 install with a throwaway database and a test
   credential (the `handover.db` recognition, then `cred handover --in-place`), a 0.9 → 0.9
