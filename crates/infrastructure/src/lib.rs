@@ -19,6 +19,7 @@ mod programs;
 mod receiving;
 mod signature;
 mod sqlite;
+mod stemmer;
 mod transcript;
 mod transcript_file;
 mod versioned_vault;

@@ -12,6 +12,7 @@ mod secret_uses;
 mod secret_versions;
 mod sessions;
 mod settings;
+mod stems;
 mod topics;
 mod transaction;
 
@@ -23,7 +24,7 @@ use std::path::Path;
 use rusqlite::Connection;
 use rustymem_application::AppError;
 
-const MIGRATIONS: [&str; 9] = [
+const MIGRATIONS: [&str; 10] = [
     include_str!("schema/0001_initial.sql"),
     include_str!("schema/0002_read_counts.sql"),
     include_str!("schema/0003_secret_uses.sql"),
@@ -33,6 +34,7 @@ const MIGRATIONS: [&str; 9] = [
     include_str!("schema/0007_sealed_security.sql"),
     include_str!("schema/0008_grants_follow_credentials.sql"),
     include_str!("schema/0009_versioned_secrets.sql"),
+    include_str!("schema/0010_memory_stems.sql"),
 ];
 /// The schema version this build writes and the newest it reads.
 pub(crate) const SCHEMA_VERSION: usize = MIGRATIONS.len();
@@ -89,6 +91,7 @@ impl SqliteStore {
         connection
             .pragma_update(None, "synchronous", "NORMAL")
             .map_err(storage)?;
+        stems::register(&connection)?;
         let store = Self { connection };
         store.migrate()?;
         Ok(store)
@@ -150,6 +153,7 @@ impl SqliteStore {
 #[cfg(test)]
 pub(crate) fn create_at_schema(path: &Path, version: usize) -> Connection {
     let connection = Connection::open(path).unwrap();
+    stems::register(&connection).unwrap();
     for sql in MIGRATIONS.iter().take(version) {
         connection.execute_batch(sql).unwrap();
     }
@@ -258,7 +262,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&old).unwrap(), "kept");
         // An empty private file is a valid new database.
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 9);
+        assert_eq!(store.schema_version().unwrap(), 10);
         assert_eq!(mode(&path), 0o600);
     }
 
@@ -277,7 +281,7 @@ mod tests {
         .unwrap();
         drop(old);
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 9);
+        assert_eq!(store.schema_version().unwrap(), 10);
         assert_eq!(reveal_confirm(&store), Some("off".to_owned()));
         let name = MemoryName::new("old-note").unwrap();
         assert_eq!(
@@ -302,6 +306,16 @@ mod tests {
             )
             .unwrap();
         assert_eq!(hits, 1);
+        // Schema 10 filled the stems of the memories that were already there.
+        let stems: i64 = store
+            .connection
+            .query_row(
+                "SELECT count(*) FROM memory_stems WHERE memory_stems MATCH 'word'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stems, 1);
     }
 
     /// The stored `reveal-confirm` row, if any.
@@ -322,7 +336,7 @@ mod tests {
         use rustymem_domain::RevealConfirm;
 
         let fresh = SqliteStore::open_in_memory().unwrap();
-        assert_eq!(fresh.schema_version().unwrap(), 9);
+        assert_eq!(fresh.schema_version().unwrap(), 10);
         assert_eq!(reveal_confirm(&fresh), None);
         assert_eq!(fresh.load().unwrap().reveal_confirm, RevealConfirm::On);
 

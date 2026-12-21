@@ -251,7 +251,7 @@ Use both: shared rules in the repository; personal facts, machine setups and les
 | Command | Purpose |
 | --- | --- |
 | `index [--here PATH]` | The session index. |
-| `find <words> [-t topic] [-n count]` | One line per hit (memories and credentials); ties break by name. |
+| `find <words> [-t topic] [-n count]` | One line per hit (memories and credentials); ties break by name. Memories also match other forms of a word (Spanish and English stems) after the words as typed. |
 | `show <name>...` | Whole memories; each counts as one read, even if named twice. |
 | `list [--pinned \| --archived \| -t topic \| --unused [--days N]]` | One line per memory, one filter at a time. |
 | `add <name> -t topic -k kind -d line [-b body \| -b -] [--pin] [--replace]` | New memory. |

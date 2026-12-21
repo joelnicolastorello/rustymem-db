@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.2 (2026-12-21)
+
+- Added: `find` also matches other forms of a word in memories, in Spanish and English
+  (`despliegue` finds `despliega`, `desplegar` and `despliegues`; `deploy` finds `deployed`).
+  Matches as typed still come first. A small stemmer of our own and a second full-text index of
+  stems, filled by itself on upgrade (decision 0030, schema 10). Credentials are searched as
+  before.
+
 ## 0.9.1 (2026-12-21)
 
 - Fixed (Windows): `rustymem http` could not resolve any host because the child's environment

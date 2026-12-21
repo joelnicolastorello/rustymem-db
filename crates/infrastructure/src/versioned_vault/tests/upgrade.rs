@@ -32,7 +32,7 @@ fn an_upgrade_from_schema_8_leaves_82_shared_secrets_alone_until_they_are_moved(
     schema_8_with_82_shared_secrets(&path, &keychain);
     let before = keychain.entries.borrow().clone();
     let store = SqliteStore::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 9);
+    assert_eq!(store.schema_version().unwrap(), 10);
     let vault = vault(&store, &path, &keychain, &clock);
     assert_eq!(
         *keychain.entries.borrow(),

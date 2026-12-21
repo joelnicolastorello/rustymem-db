@@ -43,7 +43,8 @@ DELETE FROM memories; DELETE FROM topics;";
 /// index lost or kept a row it should not (`rank = 1` compares with the content table).
 pub(super) const SEARCH_CHECKS: &str = r"
 INSERT INTO memory_search (memory_search, rank) VALUES ('integrity-check', 1);
-INSERT INTO credential_search (credential_search, rank) VALUES ('integrity-check', 1);";
+INSERT INTO credential_search (credential_search, rank) VALUES ('integrity-check', 1);
+INSERT INTO memory_stems (memory_stems) VALUES ('integrity-check');";
 
 /// A checked copy of an image in a clean database of this build, in a private folder, gone when
 /// dropped.

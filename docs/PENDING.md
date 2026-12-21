@@ -18,10 +18,10 @@ why things are the way they are.
 
 ## To do
 
-- Search by meaning (asked by the Windows tester, 2026-12-21): today `find` is keyword search, so
-  `despliegue` does not match `despliega`. Cheapest step first: stemming or prefix matching in the
-  existing index; then, only if that is not enough, local embeddings (needs a model file, a new
-  dependency and a decision on size and offline use).
+- Search by meaning (asked by the Windows tester, 2026-12-21): stemming is done (decision 0030,
+  unreleased). Next only if that is not enough: local embeddings (needs a model file, a new
+  dependency and a decision on size and offline use). Try the stems on the owner's real
+  memories (a copy) to see what collisions show up.
 - Try the versioned keychain entries (decision 0029) on the real macOS keychain before 0.9.0 is
   installed over real secrets: a 0.8.2 → 0.9 install with a throwaway database and a test
   credential (the `handover.db` recognition, then `cred handover --in-place`), a 0.9 → 0.9

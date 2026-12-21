@@ -163,6 +163,36 @@ fn memory_lifecycle() {
 }
 
 #[test]
+fn find_matches_other_forms_of_a_word() {
+    let sandbox = Sandbox::new();
+    sandbox.ok(&[
+        "add",
+        "deploy-day",
+        "-t",
+        "work",
+        "-d",
+        "El despliegue es los lunes",
+    ]);
+    sandbox.ok(&[
+        "add",
+        "deploy-how",
+        "-t",
+        "work",
+        "-d",
+        "Cómo se despliega el servidor",
+    ]);
+    // The word as typed ranks first; the other form follows.
+    let found = sandbox.ok(&["find", "despliega"]);
+    let lines: Vec<&str> = found.lines().collect();
+    assert!(lines[1].starts_with("- deploy-how"), "{found}");
+    assert!(lines[2].starts_with("- deploy-day"), "{found}");
+    let found = sandbox.ok(&["find", "despliegue"]);
+    let lines: Vec<&str> = found.lines().collect();
+    assert!(lines[1].starts_with("- deploy-day"), "{found}");
+    assert!(lines[2].starts_with("- deploy-how"), "{found}");
+}
+
+#[test]
 fn archive_restore_and_purge() {
     let sandbox = Sandbox::new();
     sandbox.ok(&["add", "wsus", "-t", "work", "-d", "WSUS server", "--pin"]);
@@ -507,6 +537,10 @@ fn a_new_database_asks_before_secrets_and_an_upgraded_one_keeps_its_choice() {
     old.ok(&["list"]);
     old.sql(
         "DELETE FROM settings WHERE key = 'reveal-confirm';
+         DROP TRIGGER memory_stems_after_insert;
+         DROP TRIGGER memory_stems_after_delete;
+         DROP TRIGGER memory_stems_after_update;
+         DROP TABLE memory_stems;
          DROP TRIGGER settings_keys_are_exact;
          DROP TABLE secret_journal;
          DROP TABLE secret_versions;

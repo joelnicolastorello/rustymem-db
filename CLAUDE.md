@@ -63,6 +63,10 @@ is published.
   (`is_old_handover_scratch`). Fourth review Part A: `migrate import` checks a clean copy
   (`sqlite/restore.rs`), `backup-dir`/`backup-keep` stay local, setting names are exact,
   `SecretGate::recheck` after approvals. Not tried on the real macOS keychain yet.
+- Stemmed search (decision 0030, unreleased, schema 10): `infrastructure/src/stemmer.rs` (Spanish
+  and English endings), SQL function `rustymem_stems` registered on every connection
+  (`sqlite/stems.rs`), FTS5 table `memory_stems` kept by triggers; `find` lists typed matches
+  first, then stem matches (`sqlite/search.rs`).
 - Pending work, untested parts and known limits: `docs/PENDING.md` (keep it current; this file
   does not list them).
 - `sh scripts/benchmark-tokens.sh [binary]` gives the token table of the README.
