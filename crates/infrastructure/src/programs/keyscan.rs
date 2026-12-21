@@ -6,7 +6,8 @@ use rustymem_application::{AppError, HostKeyScanner};
 use rustymem_domain::{DomainError, Host, HostKeys, Port, host_key_bytes};
 use sha2::{Digest, Sha256};
 
-use super::{ChildPrograms, KEPT, SYSTEM_PATH};
+use super::ChildPrograms;
+use super::environment::set_minimal;
 
 /// The system `ssh-keyscan`.
 const KEYSCAN: &str = "/usr/bin/ssh-keyscan";
@@ -18,12 +19,7 @@ impl HostKeyScanner for ChildPrograms {
             detail,
         };
         let mut command = Command::new(KEYSCAN);
-        command.env_clear().env("PATH", SYSTEM_PATH);
-        for name in KEPT {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
-        }
+        set_minimal(&mut command);
         command.args(["-T", "10", "-p"]);
         command.arg(port.map_or(22, Port::get).to_string());
         command.args(["--", host.as_str()]);

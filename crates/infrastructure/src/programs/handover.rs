@@ -8,7 +8,7 @@ use rustymem_domain::{CredentialName, SecretValue};
 use sha2::{Digest, Sha256};
 
 use super::ChildPrograms;
-use super::{KEPT, SYSTEM_PATH};
+use super::environment::set_minimal;
 use crate::private_files::private_temp_dir;
 
 impl SecretReceiver for ChildPrograms {
@@ -76,12 +76,7 @@ fn receiver_command(
     at: Option<&EntryAddress>,
 ) -> Command {
     let mut child = Command::new(binary);
-    child.env_clear().env("PATH", SYSTEM_PATH);
-    for variable in KEPT {
-        if let Some(value) = std::env::var_os(variable) {
-            child.env(variable, value);
-        }
-    }
+    set_minimal(&mut child);
     // A development build under test keeps the receiver on the same stand-in keychain.
     #[cfg(debug_assertions)]
     if let Some(value) = std::env::var_os("RUSTYMEM_TEST_VAULT") {

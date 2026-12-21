@@ -2,6 +2,7 @@
 
 #[cfg(unix)]
 mod askpass;
+mod environment;
 mod handover;
 pub use handover::is_old_handover_scratch;
 mod http;
@@ -23,13 +24,6 @@ use rustymem_domain::SecretValue;
 #[cfg(unix)]
 pub use askpass::answer_askpass;
 use mask::Masker;
-
-/// The only search path the child gets.
-pub(crate) const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
-
-/// Variables passed on from our environment; nothing else is (no `DYLD_*`, `LD_*`, `DISPLAY` or
-/// the caller's `SSH_ASKPASS`).
-pub(crate) const KEPT: [&str; 4] = ["HOME", "USER", "LOGNAME", "LANG"];
 
 /// Runs a program directly, without a shell, with the secret in one variable. Its output passes
 /// through rustymem, which hides the secret wherever the program prints it, so whoever reads the

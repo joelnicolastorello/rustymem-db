@@ -143,8 +143,10 @@ fn doctor_never_writes_or_deletes_a_credential_secret() {
     );
     let before = shared.entries();
     let report = shared.ok("b.db", &["doctor"], "");
-    assert!(report.contains("keychain: ok"), "{report}");
-    assert!(report.contains("keychain entries: namespace "), "{report}");
+    assert!(
+        report.contains("keychain: ok (store, read and delete)\nkeychain entries: namespace "),
+        "{report}"
+    );
     assert_eq!(shared.entries(), before);
     assert_eq!(shared.kept("a.db", name).as_deref(), Some("a-secret"));
 }

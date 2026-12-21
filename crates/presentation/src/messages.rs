@@ -15,8 +15,8 @@ pub(crate) mod vault;
 pub(crate) use connectors::{HEADER_REPEATED, backup_invalid};
 pub(crate) use done::{Done, saved};
 pub(crate) use index::{
-    INDEX_ELLIPSIS, INDEX_FOOTER, INDEX_PINNED, INDEX_TOPICS, STORED_TEXT_NOTE, index_header,
-    index_here, index_more, index_over_budget, long_memories,
+    INDEX_ELLIPSIS, INDEX_FOOTER, INDEX_PINNED, INDEX_TOPICS, STORED_TEXT_NOTE, counted,
+    index_header, index_here, index_more, index_over_budget, long_memories,
 };
 pub(crate) use migration::{
     bundle_failure, migration_exported, migration_imported, passphrase_prompt,
@@ -125,15 +125,20 @@ pub(crate) fn doctor(
     keychain: &str,
 ) -> String {
     format!(
-        "rustymem {}\ndatabase: {} (schema {})\n{memories} memories, {credentials} credentials, {topics} topics\n{keychain}\n",
-        environment.version, environment.database, environment.schema
+        "rustymem {}\ndatabase: {} (schema {})\n{}, {}, {}\n{keychain}",
+        environment.version,
+        environment.database,
+        environment.schema,
+        counted(memories, "memory", "memories"),
+        counted(credentials, "credential", "credentials"),
+        counted(topics, "topic", "topics")
     )
 }
 
 /// Keychain line of `doctor`, with the sandbox hint when the round trip failed there.
 pub(crate) fn keychain(probe: &KeychainProbe, sandbox: bool) -> String {
     match probe {
-        KeychainProbe::Working => KEYCHAIN_OK.to_owned(),
+        KeychainProbe::Working => format!("{KEYCHAIN_OK}\n"),
         KeychainProbe::Failed { step, detail } => {
             let step = match step {
                 ProbeStep::Store => "store",
@@ -146,7 +151,7 @@ pub(crate) fn keychain(probe: &KeychainProbe, sandbox: bool) -> String {
             } else {
                 String::new()
             };
-            format!("keychain: failed to {step}: {detail}{hint}")
+            format!("keychain: failed to {step}: {detail}{hint}\n")
         }
     }
 }
@@ -155,10 +160,10 @@ pub(crate) fn keychain(probe: &KeychainProbe, sandbox: bool) -> String {
 pub(crate) fn signature(signature: &BinarySignature) -> String {
     match signature {
         BinarySignature::Team(team) => format!(
-            "\nsignature: team {team} (later builds of the same team read the secrets without prompts)"
+            "signature: team {team} (later builds of the same team read the secrets without prompts)\n"
         ),
-        BinarySignature::AdHoc => "\nsignature: ad-hoc (a new build must move the secrets: scripts/rekey-keychain-macos.sh)".to_owned(),
-        BinarySignature::Unknown => "\nsignature: unknown".to_owned(),
+        BinarySignature::AdHoc => "signature: ad-hoc (a new build must move the secrets: scripts/rekey-keychain-macos.sh)\n".to_owned(),
+        BinarySignature::Unknown => "signature: unknown\n".to_owned(),
         BinarySignature::NotApplicable => String::new(),
     }
 }

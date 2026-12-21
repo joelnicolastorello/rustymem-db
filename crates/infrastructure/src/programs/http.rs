@@ -10,7 +10,8 @@ use rustymem_domain::{HttpAuth, HttpMethod, SecretValue};
 use tempfile::NamedTempFile;
 use zeroize::Zeroizing;
 
-use super::{ChildPrograms, KEPT, SYSTEM_PATH, run_masked};
+use super::environment::set_minimal;
+use super::{ChildPrograms, run_masked};
 
 /// The system curl; the caller's `PATH` is never used.
 #[cfg(not(windows))]
@@ -60,12 +61,7 @@ impl HttpClient for ChildPrograms {
         };
         let config = configuration(request, secret, body.as_ref().map(NamedTempFile::path));
         let mut child = Command::new(CURL);
-        child.env_clear().env("PATH", SYSTEM_PATH);
-        for name in KEPT {
-            if let Some(value) = std::env::var_os(name) {
-                child.env(name, value);
-            }
-        }
+        set_minimal(&mut child);
         child.args(ARGUMENTS);
         run_masked(child, OsStr::new(CURL), Some(&config), secret)
     }

@@ -10,7 +10,8 @@ use rustymem_domain::SecretValue;
 use tempfile::NamedTempFile;
 
 use super::askpass::AskpassChannel;
-use super::{ChildPrograms, KEPT, SYSTEM_PATH, run_masked};
+use super::environment::set_minimal;
+use super::{ChildPrograms, run_masked};
 
 /// The system ssh client; the caller's `PATH` is never used, so a program named ssh elsewhere
 /// cannot receive the password.
@@ -45,12 +46,7 @@ impl SshConnector for ChildPrograms {
         let known = known_hosts(target).map_err(failed)?;
         let channel = AskpassChannel::open(secret)?;
         let mut child = Command::new(SSH);
-        child.env_clear().env("PATH", SYSTEM_PATH);
-        for name in KEPT {
-            if let Some(value) = std::env::var_os(name) {
-                child.env(name, value);
-            }
-        }
+        set_minimal(&mut child);
         child.envs(channel.variables()?);
         child.args(arguments(
             target,
