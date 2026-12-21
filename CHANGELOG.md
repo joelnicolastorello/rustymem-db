@@ -1,8 +1,6 @@
 # Changelog
 
-## Unreleased
-
-Decision 0029 and the rest of the fourth review (`recomendaciones-4.md`). Schema 9.
+## 0.9.1 (2026-12-21)
 
 - Fixed (Windows): `rustymem http` could not resolve any host because the child's environment
   lost `SystemRoot`, so Winsock did not start. The minimal environment of curl, ssh,
@@ -12,6 +10,10 @@ Decision 0029 and the rest of the fourth review (`recomendaciones-4.md`). Schema
   `PATH` set to `System32` under `SystemRoot`.
 - Fixed: `doctor` printed the keychain line and the namespace line on one line.
 - Fixed: the index header and `doctor` use the singular for a count of one (`1 topic`).
+
+## 0.9.0 (2026-12-20)
+
+Decision 0029 and the rest of the fourth review (`recomendaciones-4.md`). Schema 9.
 
 - Changed (keychain): each database keeps its secrets in its own keychain service,
   `rustymem-db.<namespace>`, one entry per version (`NAME#VERSION`); the current version is
