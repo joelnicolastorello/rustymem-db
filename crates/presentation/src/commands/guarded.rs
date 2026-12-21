@@ -8,11 +8,8 @@ use rustymem_application::{
 
 use rustymem_domain::Field;
 
-use super::{Services, piped_input, read_limited};
+use super::{MAX_BODY_BYTES, Services, piped_input, read_limited};
 use crate::messages;
-
-/// The largest request body read from standard input.
-const MAX_BODY_BYTES: u64 = 16 * 1024 * 1024;
 
 /// What `rustymem http` was given on the command line.
 pub(super) struct HttpArgs<'a> {
@@ -45,9 +42,9 @@ pub(super) fn http(
         .execute(&input)
 }
 
-// The request body from standard input; a terminal gives none, and a body over the limit is
-// refused before anything is sent.
-fn body() -> Result<Vec<u8>, AppError> {
+/// The request body from standard input, bytes as they are; a terminal gives none, and a body
+/// over the limit is refused before anything is sent. The agent's client reads it the same way.
+pub(super) fn body() -> Result<Vec<u8>, AppError> {
     let stdin = std::io::stdin();
     if stdin.is_terminal() {
         return Ok(Vec::new());
@@ -61,6 +58,7 @@ pub(super) fn pin(
     name: &str,
     keys_stdin: bool,
     clear: bool,
+    via_agent: bool,
 ) -> Result<String, AppError> {
     let source = if clear {
         PinSource::Clear
@@ -77,7 +75,7 @@ pub(super) fn pin(
         &gate,
         services.work,
     )
-    .execute(name, &source)?;
+    .execute(name, &source, via_agent)?;
     Ok(messages::pinned(&outcome))
 }
 

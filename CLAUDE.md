@@ -36,19 +36,33 @@ is published.
   on every system, so clippy on the Mac checks them too; their tests that need the real program
   (PowerShell) run only on Windows CI. macOS uses only `owner.rs` (Touch ID), built only there.
 - Review of 0.8.2 (decision 0026, unreleased, schema 8): `cred rm` deletes only stored secrets;
-  `doctor` probes in `rustymem-db-doctor`; `cred handover` holds copies in
-  `rustymem-db-handover` and exits 7 when it leaves secrets; `SealKeeper`
+  `doctor` probes in `rustymem-db-doctor`; `cred handover` exits 7 when it leaves secrets
+  (its `rustymem-db-handover` copies are gone since 0029); `SealKeeper`
   (`infrastructure/src/integrity.rs`) seals credential, settings and restore writes in their
   transaction; the agent's changes of where a secret goes ask (`manage`). Tests use
-  `RUSTYMEM_TEST_VAULT` (a folder keychain, debug builds only); the per-database keychain
-  namespace is pending.
+  `RUSTYMEM_TEST_VAULT` (a folder keychain, debug builds only).
 - Third review (decision 0027, unreleased, schema still 8): `RUSTYMEM_TEST_VAULT` is refused in
   release builds and with `RUSTYMEM_AGENT`; integration tests start `rustymem` through
   `bootstrap/tests/common/mod.rs`, which drops every inherited `RUSTYMEM_*`. `migrate import`
   replaces rows in one transaction (`sqlite/restore.rs`) and keeps local protections; handover
   receivers answer through the hidden `cred receive`; daily backups live in
   `<backup-dir>/db-<id>/`; the agent relays bytes as hex chunks; an unreadable seal key is
-  `Unverified`. Versioned keychain entries and strict-by-default are pending.
+  `Unverified`. Strict-by-default is pending.
+- Fourth review (decision 0028, unreleased, schema still 8): staging files through
+  `infrastructure/src/private_files.rs` (`0700`/`0600` from creation); the final credential
+  check and keychain read under the write lock (`SecretGate::locked`); MCP rereads `mcp` before
+  each request and inside writes; the agent asks for every pin change.
+- Versioned keychain per database (decision 0029, unreleased, schema 9): service
+  `rustymem-db.<namespace>` (table `installation`), account `NAME#VERSION`, current version in
+  `secret_versions`, pending and retired entries in `secret_journal`; port `CredentialSecrets`
+  (`application/src/vault.rs`, `conclude`), adapter `infrastructure/src/versioned_vault.rs`
+  (tests simulate cuts there and in `bootstrap/tests/safety.rs`), settled at every start in
+  `bootstrap/src/main.rs`. A file opened at another path than the one that claimed it is
+  read-only for the keychain (`ForeignCopy`, `cred claim`). `cred handover --in-place` moves the
+  0.8 shared secrets; a new `handover.db` with a bare `cred add` is a 0.8 sender
+  (`is_old_handover_scratch`). Fourth review Part A: `migrate import` checks a clean copy
+  (`sqlite/restore.rs`), `backup-dir`/`backup-keep` stay local, setting names are exact,
+  `SecretGate::recheck` after approvals. Not tried on the real macOS keychain yet.
 - Pending work, untested parts and known limits: `docs/PENDING.md` (keep it current; this file
   does not list them).
 - `sh scripts/benchmark-tokens.sh [binary]` gives the token table of the README.
@@ -63,7 +77,9 @@ is published.
   binary (decision 0024). Install with `scripts/install-local-macos.sh`: it moves the secrets
   with `rekey-keychain-macos.sh` (`cred handover`, one Touch ID) **before** replacing the binary,
   because only the installed build, in its place, may delete its items. Never move a secret
-  from a copy of the old binary.
+  from a copy of the old binary. From 0.9 the installers keep the receiving build and a phase
+  record in `~/.local/state/rustymem-db` (`receiver-rustymem`, `install.pending`), back up the
+  database first and resume from the record; then `cred handover --in-place` and `cred seal`.
 - From 0.8.0 a reinstall also hands over the seal (decision 0025): the install script runs
   `cred seal` with the new build, a second Touch ID. `rustymem agent` runs at login on this Mac
   (`scripts/agent-service.sh`, launchd `io.github.rustymem.agent`); the installers restart it.

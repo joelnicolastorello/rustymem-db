@@ -34,8 +34,8 @@ pub use credential::{
 pub use error::{DomainError, Field, Reason};
 pub use exec_policy::refused_program;
 pub use folder::topic_for_folder;
-pub use host_keys::HostKeys;
-pub use http::{HeaderLine, HttpAuth, HttpMethod, HttpPath};
+pub use host_keys::{HostKeys, host_key_bytes};
+pub use http::{HeaderLine, HttpAuth, HttpMethod, HttpPath, https_url};
 pub use memory::{Memory, MemoryKind, Pin, Status, UnusedDays};
 pub use passphrase::Passphrase;
 pub use search::{ResultLimit, SearchText};

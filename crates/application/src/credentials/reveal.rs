@@ -7,13 +7,13 @@ use rustymem_domain::{
 use super::SecretGate;
 use super::find_existing;
 use crate::error::{AppError, Entity, Refusal};
-use crate::ports::{CredentialRepository, SecretVault};
+use crate::ports::{CredentialRepository, SecretReader};
 use crate::views::Screen;
 
 /// Reads one secret from the keychain after the gate lets the request through.
 pub struct RevealSecret<'a> {
     credentials: &'a dyn CredentialRepository,
-    secrets: &'a dyn SecretVault,
+    secrets: &'a dyn SecretReader,
     gate: &'a SecretGate<'a>,
 }
 
@@ -22,7 +22,7 @@ impl<'a> RevealSecret<'a> {
     #[must_use]
     pub fn new(
         credentials: &'a dyn CredentialRepository,
-        secrets: &'a dyn SecretVault,
+        secrets: &'a dyn SecretReader,
         gate: &'a SecretGate<'a>,
     ) -> Self {
         Self {
@@ -71,7 +71,7 @@ impl<'a> RevealSecret<'a> {
 
     // Checks that a secret is stored before asking, so nobody approves a request that cannot
     // succeed, then asks; a credential changed while the owner decided (another destination,
-    // binding or secret) is a conflict, not the secret.
+    // binding or secret, even the same secret again: each one is a new version) is a conflict.
     fn release(
         &self,
         credential: &Credential,
@@ -81,14 +81,17 @@ impl<'a> RevealSecret<'a> {
         if credential.secret == SecretState::Absent {
             return Err(missing(&credential.name));
         }
+        let slot = self.secrets.current(&credential.name)?;
         let unchanged = || {
-            if self.credentials.find(&credential.name)?.as_ref() == Some(credential) {
+            let same = self.credentials.find(&credential.name)?.as_ref() == Some(credential)
+                && self.secrets.current(&credential.name)? == slot;
+            if same {
                 Ok(())
             } else {
                 Err(AppError::Conflict)
             }
         };
-        self.gate.admit_while(
+        let admission = self.gate.admit_while(
             SecretRequest {
                 action,
                 credential: Some(credential.name.clone()),
@@ -96,10 +99,15 @@ impl<'a> RevealSecret<'a> {
             },
             &unchanged,
         )?;
-        unchanged()?;
-        self.secrets
-            .read(&credential.name)?
-            .ok_or_else(|| missing(&credential.name))
+        // The last checks and the keychain read share the write lock every credential and
+        // settings write holds, so neither a rotation nor a stricter policy slips in between.
+        self.gate.locked(|| {
+            unchanged()?;
+            self.gate.recheck(admission, &credential.name)?;
+            self.secrets
+                .read(&credential.name)?
+                .ok_or_else(|| missing(&credential.name))
+        })
     }
 }
 
@@ -108,5 +116,118 @@ fn missing(name: &CredentialName) -> AppError {
     AppError::NotFound {
         entity: Entity::Secret,
         name: name.as_str().to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use rustymem_domain::{CommandLine, SecretValue};
+
+    use super::*;
+    use crate::credentials::fakes::Shelf;
+    use crate::credentials::gate::fakes::GateWorld;
+    use crate::error::Refusal;
+    use crate::vault::SecretSlot;
+    use crate::views::Approval;
+
+    /// A keychain that notes whether it was read inside the gate's transaction.
+    struct Watched<'w> {
+        world: &'w GateWorld,
+        read_locked: Cell<Option<bool>>,
+    }
+
+    impl SecretReader for Watched<'_> {
+        fn read(&self, _: &CredentialName) -> Result<Option<SecretValue>, AppError> {
+            self.read_locked.set(Some(self.world.inside.get()));
+            Ok(Some(SecretValue::new("p4ss").unwrap()))
+        }
+        fn current(&self, _: &CredentialName) -> Result<SecretSlot, AppError> {
+            Ok(SecretSlot::Shared)
+        }
+    }
+
+    #[test]
+    fn the_last_check_and_the_keychain_read_hold_the_write_lock() {
+        let shelf = Shelf::with_host(Some("10.0.0.5"));
+        let world = GateWorld::new(Approval::Granted);
+        let gate = world.gate();
+        let vault = Watched {
+            world: &world,
+            read_locked: Cell::new(None),
+        };
+        let secret = RevealSecret::new(&shelf, &vault, &gate)
+            .for_command(&shelf.stored(), CommandLine::from_parts(["psql"]))
+            .unwrap();
+        assert_eq!(secret.expose(), "p4ss");
+        assert_eq!(vault.read_locked.get(), Some(true));
+    }
+
+    #[test]
+    fn exec_turned_off_while_the_request_was_decided_stops_the_read() {
+        use rustymem_domain::{SettingKey, Settings};
+        let shelf = Shelf::with_host(Some("10.0.0.5"));
+        let world = GateWorld::new(Approval::Granted);
+        let off = Settings::default().with(SettingKey::Exec, "off").unwrap();
+        *world.meanwhile.borrow_mut() = Some(off);
+        let gate = world.gate();
+        let refused = RevealSecret::new(&shelf, &shelf, &gate)
+            .for_command(&shelf.stored(), CommandLine::from_parts(["psql"]));
+        assert!(matches!(
+            refused,
+            Err(AppError::NotApproved(Refusal::ExecOff))
+        ));
+    }
+
+    #[test]
+    fn approvals_turned_on_after_a_request_went_through_unasked_is_a_conflict() {
+        use rustymem_domain::Settings;
+        let shelf = Shelf::with_host(Some("10.0.0.5"));
+        let world = GateWorld::new(Approval::Granted);
+        *world.meanwhile.borrow_mut() = Some(Settings::default());
+        let gate = world.gate();
+        let raced = RevealSecret::new(&shelf, &shelf, &gate)
+            .for_command(&shelf.stored(), CommandLine::from_parts(["psql"]));
+        assert!(matches!(raced, Err(AppError::Conflict)));
+        assert_eq!(world.asked.get(), 0);
+    }
+
+    /// A reader whose secret is stored again, with the same value, at its second look.
+    struct Restored<'v> {
+        versions: &'v crate::vault::fakes::Versions,
+        looks: Cell<u32>,
+    }
+
+    impl SecretReader for Restored<'_> {
+        fn read(&self, name: &CredentialName) -> Result<Option<SecretValue>, AppError> {
+            self.versions.read(name)
+        }
+        fn current(&self, name: &CredentialName) -> Result<SecretSlot, AppError> {
+            use crate::ports::CredentialSecrets;
+            self.looks.set(self.looks.get() + 1);
+            if self.looks.get() == 2 {
+                let again = self.versions.stage(name, &SecretValue::new("p4ss")?)?;
+                self.versions.adopt(&again)?;
+            }
+            self.versions.current(name)
+        }
+    }
+
+    #[test]
+    fn the_same_secret_stored_again_while_the_owner_decided_is_a_conflict() {
+        let shelf = Shelf::with_host(Some("10.0.0.5"));
+        let versions = crate::vault::fakes::Versions::default();
+        versions.share("box", "p4ss");
+        let world = GateWorld::confirming(Approval::Granted);
+        let gate = world.gate();
+        let reader = Restored {
+            versions: &versions,
+            looks: Cell::new(0),
+        };
+        let raced = RevealSecret::new(&shelf, &reader, &gate)
+            .for_command(&shelf.stored(), CommandLine::from_parts(["psql"]));
+        assert!(matches!(raced, Err(AppError::Conflict)));
+        assert_eq!(world.asked.get(), 1);
     }
 }

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.8.2"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -11,10 +11,10 @@ repository = "https://github.com/joelnicolastorello/rustymem-db"
 authors = ["rustymem-db contributors"]
 
 [workspace.dependencies]
-rustymem-domain = { path = "crates/domain", version = "0.8.2" }
-rustymem-application = { path = "crates/application", version = "0.8.2" }
-rustymem-infrastructure = { path = "crates/infrastructure", version = "0.8.2" }
-rustymem-presentation = { path = "crates/presentation", version = "0.8.2" }
+rustymem-domain = { path = "crates/domain", version = "0.9.0" }
+rustymem-application = { path = "crates/application", version = "0.9.0" }
+rustymem-infrastructure = { path = "crates/infrastructure", version = "0.9.0" }
+rustymem-presentation = { path = "crates/presentation", version = "0.9.0" }
 thiserror = "2.0.21"
 rusqlite = { version = "0.44.0", features = ["bundled", "backup"] }
 keyring = "4.2.0"
@@ -31,6 +31,7 @@ getrandom = "0.4"
 hmac = "0.13"
 sha2 = "0.11"
 zeroize = { version = "1.8", features = ["serde"] }
+rustix = { version = "1", features = ["fs", "process"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

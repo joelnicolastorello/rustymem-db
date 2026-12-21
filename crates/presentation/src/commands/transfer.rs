@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use rustymem_application::{
     AppError, BackupDatabase, ExportMemories, ImportInput, ImportMemories, IndexQueries,
-    LONG_MEMORY_BYTES, MemoryQueries, ProbeKeychain, SettingsQuery, TopicQueries,
+    LONG_MEMORY_BYTES, MemoryQueries, ProbeKeychain, SecretNamespace, SettingsQuery, TopicQueries,
 };
 use rustymem_domain::{BackupDir, DailyBackupName, Settings, backups_are_stale};
 
@@ -50,6 +50,7 @@ pub(super) fn export(services: &Services<'_>, dir: &Path) -> Result<String, AppE
         services.topics,
         services.credentials,
         services.sink,
+        services.work,
     )
     .execute(dir)?;
     Ok(messages::exported(files, &dir.display().to_string()))
@@ -102,6 +103,8 @@ pub(super) fn doctor(
 fn keychain_report(services: &Services<'_>, environment: &Environment) -> Result<String, AppError> {
     let probe = ProbeKeychain::new(services.probe_secrets, services.clock).execute()?;
     let mut text = messages::keychain(&probe, environment.codex_sandbox);
+    let namespace = SecretNamespace::new(services.secrets).summary()?;
+    text.push_str(&messages::vault::namespace_line(&namespace));
     text.push_str(&messages::signature(&services.signatures.inspect()));
     Ok(text)
 }

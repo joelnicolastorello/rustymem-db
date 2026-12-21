@@ -1,7 +1,8 @@
 //! Use case: bind a credential to its destination, or let `cred exec` use it again.
 
 use rustymem_domain::{
-    Binding, Credential, CredentialName, SecretAction, SecretRequest, SecretState,
+    Binding, CommandLine, Credential, CredentialName, Host, SecretAction, SecretRequest,
+    SecretState, Username,
 };
 
 use super::{SecretGate, find_existing};
@@ -52,10 +53,12 @@ impl<'a> BindCredential<'a> {
         let asks =
             binding == Binding::Open || (from_agent && decided.secret == SecretState::Stored);
         if asks {
+            // Binding names the destination the secret will be tied to.
+            let command = (binding == Binding::Bound).then(|| destination(&decided));
             self.gate.admit(SecretRequest {
                 action: request_action(binding),
                 credential: Some(name.clone()),
-                command: None,
+                command,
             })?;
         }
         in_transaction(self.work, || {
@@ -72,6 +75,20 @@ impl<'a> BindCredential<'a> {
             Ok(credential)
         })
     }
+}
+
+/// The destination a binding ties the secret to, for the question.
+fn destination(credential: &Credential) -> CommandLine {
+    let field = |value: Option<&str>| value.unwrap_or("none").to_owned();
+    let port = credential
+        .port
+        .map_or_else(|| "none".to_owned(), |port| port.get().to_string());
+    CommandLine::from_text(&format!(
+        "bind to {} host {} port {port} user {}",
+        credential.kind.as_str(),
+        field(credential.host.as_ref().map(Host::as_str)),
+        field(credential.username.as_ref().map(Username::as_str)),
+    ))
 }
 
 /// What the owner is asked about: freeing the secret, or an assistant binding it.
@@ -141,6 +158,12 @@ mod tests {
         assert!(matches!(refused, Err(AppError::NotApproved(_))));
         assert_eq!(shelf.stored().binding, Binding::Open);
         assert_eq!(world.outcomes(), ["denied"]);
+        // The question names where the secret would be tied, never a bare `?`.
+        let asked = world.log.borrow()[0].request.command.clone().unwrap();
+        assert_eq!(
+            asked.as_str(),
+            "bind to ssh host 10.0.0.5 port 2222 user root"
+        );
     }
 
     #[test]

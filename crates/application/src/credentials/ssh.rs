@@ -6,7 +6,7 @@ use rustymem_domain::{Binding, CommandLine, CredentialName, DomainError, Field, 
 
 use super::{RevealSecret, SecretGate, find_existing};
 use crate::error::{AppError, Refusal};
-use crate::ports::{CredentialRepository, SecretVault, SshConnector};
+use crate::ports::{CredentialRepository, SecretReader, SshConnector};
 use crate::views::SshTarget;
 
 /// What `rustymem ssh` receives.
@@ -23,7 +23,7 @@ pub struct SshInput {
 /// the program, the options or the destination.
 pub struct SshWithSecret<'a> {
     credentials: &'a dyn CredentialRepository,
-    secrets: &'a dyn SecretVault,
+    secrets: &'a dyn SecretReader,
     connector: &'a dyn SshConnector,
     gate: &'a SecretGate<'a>,
 }
@@ -33,7 +33,7 @@ impl<'a> SshWithSecret<'a> {
     #[must_use]
     pub fn new(
         credentials: &'a dyn CredentialRepository,
-        secrets: &'a dyn SecretVault,
+        secrets: &'a dyn SecretReader,
         connector: &'a dyn SshConnector,
         gate: &'a SecretGate<'a>,
     ) -> Self {

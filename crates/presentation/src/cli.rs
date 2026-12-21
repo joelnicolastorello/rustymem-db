@@ -43,7 +43,7 @@ pub enum Command {
         #[arg(short = 'n', long)]
         limit: Option<u32>,
     },
-    /// Print whole memories.
+    /// Print whole memories, at most 20 names a call (a repeated name counts and prints once).
     Show {
         #[arg(required = true)]
         names: Vec<String>,
@@ -307,4 +307,24 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, ExitCode> 
         }
         ExitCode::from(code)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+    use rustymem_application::MAX_SHOWN_NAMES;
+
+    use super::Cli;
+
+    #[test]
+    fn the_show_help_states_the_name_limit() {
+        let mut command = Cli::command();
+        let help = command
+            .find_subcommand_mut("show")
+            .map_or_default(|show| show.render_help().to_string());
+        assert!(
+            help.contains(&format!("at most {MAX_SHOWN_NAMES} names")),
+            "{help}"
+        );
+    }
 }

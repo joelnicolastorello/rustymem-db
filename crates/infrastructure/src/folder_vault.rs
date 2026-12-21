@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use rustymem_application::{AppError, SecretVault};
 use rustymem_domain::{CredentialName, SecretValue};
 
+use crate::entries::EntryStore;
+
 /// One file per service and account in a folder.
 pub struct FolderVault {
     dir: PathBuf,
@@ -22,10 +24,10 @@ impl FolderVault {
         }
     }
 
-    // The file of one entry; names are slugs, so they are safe file names.
-    fn file(&self, name: &CredentialName) -> PathBuf {
-        self.dir
-            .join(format!("{}__{}", self.service, name.as_str()))
+    // The file of one entry; services and accounts are slugs, hexadecimal and `#`, so they are
+    // safe file names.
+    fn file(&self, account: &str) -> PathBuf {
+        self.dir.join(format!("{}__{account}", self.service))
     }
 }
 
@@ -36,25 +38,39 @@ fn failure(error: &std::io::Error) -> AppError {
     }
 }
 
-impl SecretVault for FolderVault {
-    fn store(&self, name: &CredentialName, secret: &SecretValue) -> Result<(), AppError> {
+impl EntryStore for FolderVault {
+    fn put(&self, account: &str, secret: &SecretValue) -> Result<(), AppError> {
         std::fs::create_dir_all(&self.dir).map_err(|error| failure(&error))?;
-        std::fs::write(self.file(name), secret.expose()).map_err(|error| failure(&error))
+        std::fs::write(self.file(account), secret.expose()).map_err(|error| failure(&error))
     }
 
-    fn read(&self, name: &CredentialName) -> Result<Option<SecretValue>, AppError> {
-        match std::fs::read_to_string(self.file(name)) {
+    fn get(&self, account: &str) -> Result<Option<SecretValue>, AppError> {
+        match std::fs::read_to_string(self.file(account)) {
             Ok(text) => Ok(Some(SecretValue::from_stored(&text)?)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(failure(&error)),
         }
     }
 
-    fn delete(&self, name: &CredentialName) -> Result<(), AppError> {
-        match std::fs::remove_file(self.file(name)) {
+    fn remove(&self, account: &str) -> Result<(), AppError> {
+        match std::fs::remove_file(self.file(account)) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(failure(&error)),
         }
+    }
+}
+
+impl SecretVault for FolderVault {
+    fn store(&self, name: &CredentialName, secret: &SecretValue) -> Result<(), AppError> {
+        self.put(name.as_str(), secret)
+    }
+
+    fn read(&self, name: &CredentialName) -> Result<Option<SecretValue>, AppError> {
+        self.get(name.as_str())
+    }
+
+    fn delete(&self, name: &CredentialName) -> Result<(), AppError> {
+        self.remove(name.as_str())
     }
 }

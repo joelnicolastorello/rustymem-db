@@ -1,6 +1,8 @@
 //! Memory reads: full memories and listings.
 
-use rustymem_domain::{Memory, MemoryName, TopicName, UnusedDays};
+use std::collections::HashSet;
+
+use rustymem_domain::{DomainError, Field, Memory, MemoryName, Reason, TopicName, UnusedDays};
 
 use super::find_existing;
 use crate::error::AppError;
@@ -22,6 +24,9 @@ pub struct ListInput {
 /// Bytes past which a memory is long: it is read whole, so `doctor` suggests splitting it.
 pub const LONG_MEMORY_BYTES: usize = 6000;
 
+/// Most names one `show` request takes, on the command line, through the agent and over MCP.
+pub const MAX_SHOWN_NAMES: usize = 20;
+
 /// A memory whose body is longer than [`LONG_MEMORY_BYTES`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LongMemory {
@@ -42,26 +47,33 @@ impl<'a> MemoryQueries<'a> {
         Self { memories, clock }
     }
 
-    /// Full memories by name, in the order asked; each distinct one counts as one read. The
-    /// reads and the counts happen in one transaction, and a memory that vanished in between
-    /// is a conflict that counts nothing.
+    /// Full memories by name, at most [`MAX_SHOWN_NAMES`] names, in the order first asked; a name
+    /// asked twice is read and shown once. The reads and the counts happen in one transaction, and a memory that vanished in
+    /// between is a conflict that counts nothing.
     pub fn show(&self, names: &[String], work: &dyn UnitOfWork) -> Result<Vec<Memory>, AppError> {
-        let wanted: Vec<MemoryName> = names
-            .iter()
-            .map(|name| MemoryName::new(name))
-            .collect::<Result<_, _>>()?;
+        if names.len() > MAX_SHOWN_NAMES {
+            return Err(DomainError::new(
+                Field::MemoryName,
+                Reason::TooMany {
+                    max: MAX_SHOWN_NAMES,
+                },
+            )
+            .into());
+        }
+        let mut seen: HashSet<MemoryName> = HashSet::with_capacity(names.len());
+        let mut wanted: Vec<MemoryName> = Vec::with_capacity(names.len());
+        for name in names {
+            let name = MemoryName::new(name)?;
+            if seen.insert(name.clone()) {
+                wanted.push(name);
+            }
+        }
         in_transaction(work, || {
             let found: Vec<Memory> = wanted
                 .iter()
                 .map(|name| find_existing(self.memories, name))
                 .collect::<Result<_, _>>()?;
-            let mut read: Vec<MemoryName> = Vec::new();
-            for memory in &found {
-                if !read.contains(&memory.name) {
-                    read.push(memory.name.clone());
-                }
-            }
-            if self.memories.record_reads(&read, self.clock.now())? != read.len() {
+            if self.memories.record_reads(&wanted, self.clock.now())? != wanted.len() {
                 return Err(AppError::Conflict);
             }
             Ok(found)

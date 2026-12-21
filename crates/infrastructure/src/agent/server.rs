@@ -1,22 +1,24 @@
 //! The agent: accepts connections and runs each allowed command as a child of its own binary.
 
 use std::io::{BufReader, Read, Write};
+use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::process::Child;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustymem_application::AppError;
 use rustymem_domain::{AgentVerdict, agent_verdict};
 
+use super::folder::prepare_socket_folder;
 use super::protocol::{
     CHUNK, Frame, MAX_FRAME, MAX_REQUEST, Request, decode, encode, receive, send,
 };
-use super::{AGENT_VARIABLE, CALLER_AGENT, CALLER_VARIABLE, DATABASE_VARIABLE};
+use super::watch::{spawn, wait_unless_lost, watch_client};
 use crate::programs::exit_code;
 
 /// Exit code sent for a refused command: the one of a secret not handed out.
@@ -28,8 +30,11 @@ const MALFORMED: u8 = 2;
 const RELAY_FAILED: u8 = 1;
 /// Connections served at once; more are refused until one ends.
 const MAX_CONNECTIONS: usize = 16;
-/// How long a connection may take to send its request.
+/// How long a connection may take to send its whole request.
 const REQUEST_TIME: Duration = Duration::from_secs(30);
+/// How long one message to the client may wait for it to read; a client that stops reading
+/// loses its connection and its command is stopped.
+const SEND_TIME: Duration = Duration::from_secs(30);
 
 /// Serves one socket with one binary and one database; `refused` is the text sent for a
 /// refused command.
@@ -59,7 +64,7 @@ impl AgentServer {
             detail: format!("{}: {error}", self.socket.display()),
         };
         if let Some(folder) = self.socket.parent() {
-            std::fs::create_dir_all(folder).map_err(failed)?;
+            prepare_socket_folder(folder)?;
         }
         self.clear_stale_socket()?;
         let listener = UnixListener::bind(&self.socket).map_err(failed)?;
@@ -116,28 +121,6 @@ impl AgentServer {
     }
 }
 
-/// Starts the command as the agent's own child, with every output piped.
-fn spawn(
-    binary: &Path,
-    database: &Path,
-    args: &[String],
-    reads_input: bool,
-) -> std::io::Result<std::process::Child> {
-    Command::new(binary)
-        .args(args)
-        .env_remove(AGENT_VARIABLE)
-        .env(DATABASE_VARIABLE, database)
-        .env(CALLER_VARIABLE, CALLER_AGENT)
-        .stdin(if reads_input {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-}
-
 /// Answers one request: refused, or run with its output streamed back.
 fn handle(
     stream: UnixStream,
@@ -146,8 +129,8 @@ fn handle(
     refused: &str,
 ) -> std::io::Result<()> {
     let mut writer = stream.try_clone()?;
-    stream.set_read_timeout(Some(REQUEST_TIME))?;
-    let mut reader = BufReader::new(stream);
+    writer.set_write_timeout(Some(SEND_TIME))?;
+    let mut reader = BufReader::new(Deadline::new(stream, REQUEST_TIME));
     let Ok(Some(request)) = receive::<Request>(&mut reader, MAX_REQUEST) else {
         return send(&mut writer, &Frame::Exit(MALFORMED), MAX_FRAME);
     };
@@ -162,23 +145,41 @@ fn handle(
         )?;
         return send(&mut writer, &Frame::Exit(REFUSED), MAX_FRAME);
     }
-    let mut child = spawn(binary, database, &request.args, input.is_some())?;
+    // The request is whole: from here the socket is only watched for the client leaving.
+    writer.set_read_timeout(None)?;
+    let child = spawn(binary, database, &request.args, input.is_some())?;
+    let lost = Arc::new(AtomicBool::new(false));
+    let watcher = watch_client(writer.try_clone()?, &lost);
+    let outcome = run_command(&writer, child, input, &lost);
+    writer.shutdown(Shutdown::Both).ok();
+    watcher.join().ok();
+    outcome
+}
+
+/// Runs the command with its output streamed to the client, in its own process group that is
+/// stopped when the client is lost.
+fn run_command(
+    writer: &UnixStream,
+    mut child: Child,
+    input: Option<Vec<u8>>,
+    lost: &Arc<AtomicBool>,
+) -> std::io::Result<()> {
     // The input is written from its own thread, so a child that writes much before it reads
     // never blocks against us.
     let feeder = match (child.stdin.take(), input) {
         (Some(mut pipe), Some(bytes)) => Some(std::thread::spawn(move || pipe.write_all(&bytes))),
         _ => None,
     };
-    let shared = Arc::new(Mutex::new(writer));
+    let shared = Arc::new(Mutex::new(writer.try_clone()?));
     let out = child
         .stdout
         .take()
-        .map(|pipe| relay(pipe, &shared, Frame::Out));
+        .map(|pipe| relay(pipe, &shared, lost, Frame::Out));
     let err = child
         .stderr
         .take()
-        .map(|pipe| relay(pipe, &shared, Frame::Err));
-    let status = child.wait()?;
+        .map(|pipe| relay(pipe, &shared, lost, Frame::Err));
+    let status = wait_unless_lost(&mut child, lost)?;
     let fed = feeder.is_none_or(|feeder| feeder.join().is_ok_and(|written| written.is_ok()));
     let relayed = [out, err]
         .into_iter()
@@ -194,13 +195,15 @@ fn handle(
 }
 
 /// Sends a child's output in chunks of bytes, unchanged; a read or send that fails is returned,
-/// so the exit code can say the output is not whole.
+/// so the exit code can say the output is not whole, and a failed send marks the client lost.
 fn relay(
     mut pipe: impl Read + Send + 'static,
     writer: &Arc<Mutex<UnixStream>>,
+    lost: &Arc<AtomicBool>,
     frame: fn(String) -> Frame,
 ) -> JoinHandle<std::io::Result<()>> {
     let writer = Arc::clone(writer);
+    let lost = Arc::clone(lost);
     std::thread::spawn(move || {
         let mut chunk = vec![0; CHUNK];
         loop {
@@ -209,9 +212,40 @@ fn relay(
                 return Ok(());
             }
             let mut out = writer.lock().map_err(|_| std::io::Error::other("lock"))?;
-            send(&mut *out, &frame(encode(&chunk[..read])), MAX_FRAME)?;
+            if let Err(error) = send(&mut *out, &frame(encode(&chunk[..read])), MAX_FRAME) {
+                lost.store(true, Ordering::SeqCst);
+                return Err(error);
+            }
         }
     })
+}
+
+/// A stream whose reads all end by one moment, however slowly the other side sends.
+struct Deadline {
+    stream: UnixStream,
+    until: Instant,
+}
+
+impl Deadline {
+    /// Reads from `stream` for at most `time` in all.
+    fn new(stream: UnixStream, time: Duration) -> Self {
+        Self {
+            stream,
+            until: Instant::now() + time,
+        }
+    }
+}
+
+impl Read for Deadline {
+    // Each read waits only for what is left of the total time.
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buffer)
+    }
 }
 
 #[cfg(test)]
@@ -220,6 +254,64 @@ mod tests {
 
     fn server(socket: &Path) -> AgentServer {
         AgentServer::new(socket.to_owned(), "/bin/false".into(), "x.db".into(), "no")
+    }
+
+    #[test]
+    fn a_request_sent_slowly_ends_at_the_total_deadline() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let dripping = std::thread::spawn(move || {
+            for _ in 0..40 {
+                if client.write_all(b" ").is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let started = Instant::now();
+        let mut reader = BufReader::new(Deadline::new(server, Duration::from_millis(200)));
+        let read = receive::<Request>(&mut reader, MAX_REQUEST);
+        assert!(read.is_err());
+        assert!(started.elapsed() < Duration::from_millis(600));
+        drop(reader);
+        dripping.join().unwrap();
+    }
+
+    #[test]
+    fn a_client_that_leaves_while_a_silent_command_runs_ends_it_and_what_it_started() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("silent");
+        let marker = dir.path().join("started");
+        let body = format!(
+            "#!/bin/sh\nsleep 30 &\ntouch '{}'\nwait\n",
+            marker.display()
+        );
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (mut client, connection) = UnixStream::pair().unwrap();
+        let database = dir.path().join("x.db");
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            handle(connection, &script, &database, "no").ok();
+            done.send(()).ok();
+        });
+        let request = Request {
+            args: vec!["index".to_owned()],
+            stdin: None,
+        };
+        send(&mut client, &request, MAX_REQUEST).unwrap();
+        let waiting = Instant::now();
+        while !marker.exists() && waiting.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(marker.exists(), "the command never started");
+        let left = Instant::now();
+        drop(client);
+        // `handle` returns only after the command and every process that holds its output are
+        // gone, which frees the connection slot.
+        assert!(ended.recv_timeout(Duration::from_secs(5)).is_ok());
+        assert!(left.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

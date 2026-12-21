@@ -7,10 +7,10 @@ use rustymem_domain::{
 
 use super::SecretGate;
 
-use super::remove::put_back;
 use crate::error::{AppError, Refusal};
-use crate::ports::{Clock, CredentialRepository, SecretVault, TopicRepository, UnitOfWork};
+use crate::ports::{Clock, CredentialRepository, CredentialSecrets, TopicRepository, UnitOfWork};
 use crate::transaction::in_transaction;
+use crate::vault::{StagedSecret, conclude};
 
 const DEFAULT_TOPIC: &str = "credentials";
 
@@ -26,7 +26,7 @@ pub struct SaveCredentialInput {
     pub username: Option<String>,
     pub note: Option<String>,
     pub secret: Option<String>,
-    /// Bind the secret to the stored destination (only `rustymem ssh` may use it).
+    /// Bind the secret to the stored destination (only `rustymem ssh` and `rustymem http` may use it).
     pub bound: bool,
     /// The change comes from a sandboxed assistant through `rustymem agent`: changing the
     /// destination, binding or secret of a credential that has a secret needs the owner.
@@ -40,24 +40,18 @@ enum Actor {
     Assistant { observed: Option<Credential> },
 }
 
-/// What one save writes: the new secret, and who decided on which state.
+/// What one save writes: the new secret, already in an entry of its own, and who decided on
+/// which state.
 struct Plan<'p> {
-    secret: Option<&'p SecretValue>,
+    staged: Option<&'p StagedSecret>,
     actor: &'p Actor,
-}
-
-/// What the keychain held under the name before this save wrote it.
-enum KeychainBefore {
-    Untouched,
-    Empty,
-    Held(SecretValue),
 }
 
 /// Creates or updates a credential; the secret goes to the keychain, never to the database.
 pub struct SaveCredential<'a> {
     credentials: &'a dyn CredentialRepository,
     topics: &'a dyn TopicRepository,
-    secrets: &'a dyn SecretVault,
+    secrets: &'a dyn CredentialSecrets,
     work: &'a dyn UnitOfWork,
     clock: &'a dyn Clock,
     gate: Option<&'a SecretGate<'a>>,
@@ -69,7 +63,7 @@ impl<'a> SaveCredential<'a> {
     pub fn new(
         credentials: &'a dyn CredentialRepository,
         topics: &'a dyn TopicRepository,
-        secrets: &'a dyn SecretVault,
+        secrets: &'a dyn CredentialSecrets,
         work: &'a dyn UnitOfWork,
         clock: &'a dyn Clock,
     ) -> Self {
@@ -91,32 +85,25 @@ impl<'a> SaveCredential<'a> {
         self
     }
 
-    /// Merges the input into the stored credential and saves it in one transaction; the secret
-    /// goes to the keychain last, so a keychain failure leaves the database unchanged. If the
-    /// transaction fails after the keychain changed (the commit), the keychain gets back what it
-    /// held before.
+    /// Merges the input into the stored credential and saves it in one transaction. A new
+    /// secret is written first to a keychain entry of its own, a new version, and becomes current
+    /// inside the transaction; the version it replaces is deleted only after the commit. A
+    /// failed or cut save therefore never touches the secret in use, nor one another command
+    /// stored meanwhile (decision 0029).
     pub fn execute(&self, input: &SaveCredentialInput) -> Result<Credential, AppError> {
         let name = CredentialName::new(&input.name)?;
         let secret = input.secret.as_deref().map(SecretValue::new).transpose()?;
         let actor = self.authorize(&name, input, secret.is_some())?;
+        let staged = secret
+            .as_ref()
+            .map(|secret| self.secrets.stage(&name, secret))
+            .transpose()?;
         let plan = Plan {
-            secret: secret.as_ref(),
+            staged: staged.as_ref(),
             actor: &actor,
         };
-        let mut before = KeychainBefore::Untouched;
-        let saved = self.save(&name, input, &plan, &mut before);
-        match (saved, before) {
-            (Err(error), KeychainBefore::Held(old)) => {
-                Err(put_back(self.secrets, &name, &old, error))
-            }
-            (Err(error), KeychainBefore::Empty) => Err(match self.secrets.delete(&name) {
-                Ok(()) => error,
-                Err(again) => AppError::SecretStore {
-                    detail: format!("{error}; the new secret could not be taken back: {again}"),
-                },
-            }),
-            (result, _) => result,
-        }
+        let saved = self.save(&name, input, &plan);
+        conclude(self.secrets, staged.as_slice(), saved)
     }
 
     // Asks the owner, outside any transaction, when an assistant changes a credential that has
@@ -145,15 +132,13 @@ impl<'a> SaveCredential<'a> {
         Ok(Actor::Assistant { observed })
     }
 
-    // The transaction; `kept` gets what the keychain held just before it was written. For an
-    // assistant, a credential created, changed or removed since the decision is a conflict, so
+    // The transaction, which makes the staged secret current. For an assistant, a credential created, changed or removed since the decision is a conflict, so
     // a change that looked harmless never lands on a credential that now needs the owner.
     fn save(
         &self,
         name: &CredentialName,
         input: &SaveCredentialInput,
         plan: &Plan<'_>,
-        kept: &mut KeychainBefore,
     ) -> Result<Credential, AppError> {
         let now = self.clock.now();
         in_transaction(self.work, || {
@@ -175,18 +160,18 @@ impl<'a> SaveCredential<'a> {
             if input.bound {
                 credential.bind()?;
             }
-            if plan.secret.is_some() {
+            if plan.staged.is_some() {
                 credential.secret = SecretState::Stored;
             }
             credential.updated = now;
             self.topics.ensure(&credential.topic, now)?;
             self.credentials.upsert(&credential)?;
-            if let Some(secret) = plan.secret {
-                *kept = match self.secrets.read(&credential.name)? {
-                    Some(old) => KeychainBefore::Held(old),
-                    None => KeychainBefore::Empty,
-                };
-                self.secrets.store(&credential.name, secret)?;
+            if let Some(staged) = plan.staged {
+                // The secret this database had goes after the commit, wherever it is kept.
+                if before.secret == SecretState::Stored {
+                    self.secrets.retire(&credential.name)?;
+                }
+                self.secrets.adopt(staged)?;
             }
             Ok(credential)
         })

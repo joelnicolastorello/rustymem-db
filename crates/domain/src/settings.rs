@@ -43,6 +43,20 @@ impl SettingKey {
             .ok_or(DomainError::new(Field::SettingKey, Reason::Unknown))
     }
 
+    /// A setting name as stored: only the exact name counts, so the reader never applies a row
+    /// the writer would not update (a name with spaces around it is no setting).
+    #[must_use]
+    pub fn from_stored(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|key| key.as_str() == value)
+    }
+
+    /// Whether a stored name only looks like a setting (spaces around a real name): such a row
+    /// is ambiguous and an image that holds one is refused.
+    #[must_use]
+    pub fn is_variant(value: &str) -> bool {
+        Self::from_stored(value).is_none() && Self::parse(value).is_ok()
+    }
+
     /// The setting name.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -165,9 +179,10 @@ impl Settings {
     }
 
     /// These settings, restored from elsewhere, with every protection of `local` kept: approvals
-    /// stay on if either has them on, `cred exec` stays off if either has it off, the shorter
-    /// approval window wins, and the backup folder is always the local one (a folder named on
-    /// another machine is not trusted here).
+    /// stay on if either has them on, `cred exec` and the MCP server stay off if either has them
+    /// off, the shorter approval window wins, and the backup folder and how many copies it keeps
+    /// are always the local ones (another machine's folder is not trusted here, and its
+    /// retention would prune this machine's backups).
     #[must_use]
     pub fn keeping_protections(&self, local: &Self) -> Self {
         let mut kept = self.clone();
@@ -175,8 +190,9 @@ impl Settings {
             kept.reveal_confirm = RevealConfirm::On;
         }
         kept.exec = self.exec && local.exec;
+        kept.mcp = self.mcp && local.mcp;
         kept.approval_window = self.approval_window.min(local.approval_window);
-        kept.backup.dir = local.backup.dir.clone();
+        kept.backup = local.backup.clone();
         kept
     }
 
@@ -261,6 +277,18 @@ mod tests {
         // A stricter bundle keeps its strictness.
         let strict = Settings::default().with(SettingKey::Exec, "off").unwrap();
         assert!(!strict.keeping_protections(&Settings::default()).exec);
+        // MCP off here stays off, and the local retention stays with the local folder.
+        let quiet = Settings::default()
+            .with(SettingKey::Mcp, "off")
+            .unwrap()
+            .with(SettingKey::BackupKeep, "30")
+            .unwrap();
+        let loud = Settings::default()
+            .with(SettingKey::BackupKeep, "1")
+            .unwrap();
+        let kept = loud.keeping_protections(&quiet);
+        assert!(!kept.mcp);
+        assert_eq!(kept.backup.keep.get(), 30);
     }
 
     #[test]

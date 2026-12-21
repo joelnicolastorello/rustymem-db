@@ -7,13 +7,13 @@ use std::io::IsTerminal;
 
 use rustymem_application::{
     AppError, BindCredential, ChangeSetting, CredentialQueries, DescribeTopic, ExecInput,
-    ExecWithSecret, HandOverSecrets, HandoverPorts, IndexQueries, ReceiveSecret, RemoveCredential,
-    RevealSecret, SaveCredential, SaveCredentialInput, Screen, SecretLogQuery, SettingsQuery,
-    SshInput, SshWithSecret, TopicQueries, handover_receipt,
+    ExecWithSecret, IndexQueries, RemoveCredential, RevealSecret, SaveCredential,
+    SaveCredentialInput, Screen, SecretLogQuery, SettingsQuery, SshInput, SshWithSecret,
+    TopicQueries,
 };
-use rustymem_domain::{Binding, CredentialName, Field, SECRET_MAX_BYTES, SettingKey};
+use rustymem_domain::{Binding, SettingKey};
 
-use super::{Services, secret_input};
+use super::{Services, handover, secret_input};
 use crate::cli::{ConfigAction, CredAction, CredArgs, TopicAction};
 use crate::views::{self, ContentsView, CredentialView, IndexView, SecretUseView, TopicView};
 use crate::{messages, render};
@@ -119,29 +119,19 @@ pub(super) fn credentials(
             name,
             keys_stdin,
             clear,
-        } => super::guarded::pin(services, name, *keys_stdin, *clear),
+        } => super::guarded::pin(services, name, *keys_stdin, *clear, via_agent),
         CredAction::Seal => super::guarded::seal(services),
         CredAction::Log { limit, .. } => log(services, *limit, json),
         CredAction::Bind { name, state } => bind(services, name, state, via_agent),
-        CredAction::Handover { to, names } => handover(services, to, names),
-        CredAction::Receive { name } => receive(services, name),
+        CredAction::Handover { .. } | CredAction::Receive { .. } | CredAction::Claim => {
+            handover::run(services, action)
+        }
         CredAction::Rm { name } => {
             RemoveCredential::new(services.credentials, services.secrets, services.work)
                 .execute(name)?;
             Ok(messages::saved(messages::Done::CredentialRemoved, name))
         }
     }
-}
-
-/// `cred receive`: standard input, byte for byte, into the keychain, then the receipt line.
-fn receive(services: &Services<'_>, name: &str) -> Result<String, AppError> {
-    let limit = u64::try_from(SECRET_MAX_BYTES).unwrap_or(u64::MAX);
-    let bytes = super::read_limited(std::io::stdin().lock(), limit, Field::Secret)?;
-    let secret = String::from_utf8(bytes).map_err(|_| AppError::Files {
-        detail: "standard input is not UTF-8".to_owned(),
-    })?;
-    let kept = ReceiveSecret::new(services.secrets).execute(name, &secret)?;
-    Ok(handover_receipt(&CredentialName::new(name)?, kept))
 }
 
 /// `cred log`: the newest requests for secrets.
@@ -196,24 +186,6 @@ fn bind(
         BindCredential::new(services.credentials, &gate, services.clock, services.work)
             .execute(name, binding, via_agent)?;
     Ok(messages::binding_changed(&credential))
-}
-
-/// `cred handover`: gives every stored secret to the new build at `to`; the use case decides
-/// whether the seal goes with them.
-fn handover(services: &Services<'_>, to: &Path, names: &[String]) -> Result<String, AppError> {
-    let binary = std::fs::canonicalize(to).map_err(|error| AppError::Files {
-        detail: format!("{}: {error}", to.display()),
-    })?;
-    let gate = services.gate();
-    let ports = HandoverPorts {
-        credentials: services.credentials,
-        secrets: services.secrets,
-        hold: services.hold_secrets,
-        receiver: services.receiver,
-        integrity: services.integrity,
-    };
-    let outcome = HandOverSecrets::new(ports, &gate).execute(&binary, names)?;
-    Ok(messages::handed_over(&outcome))
 }
 
 /// `rustymem ssh`: runs one command on the credential's own host; returns its exit code.

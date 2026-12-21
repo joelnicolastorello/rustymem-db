@@ -1,26 +1,26 @@
 //! Use case: give every stored secret to the build that replaces this one (decision 0024), and
-//! hand the seal over with them (decision 0025).
+//! hand the seal over with them (decision 0025), one versioned entry at a time (decision 0029).
 
 use std::path::Path;
 
-use rustymem_domain::{
-    CommandLine, CredentialName, SecretAction, SecretRequest, SecretState, SecretValue,
-};
+use rustymem_domain::{CommandLine, CredentialName, SecretAction, SecretRequest, SecretState};
 
 use super::SecretGate;
 use crate::error::AppError;
-use crate::ports::{CredentialRepository, IntegrityGuard, SecretReceiver, SecretVault};
+use crate::ports::{
+    CredentialRepository, CredentialSecrets, IntegrityGuard, SecretReceiver, UnitOfWork,
+};
+use crate::transaction::in_transaction;
+use crate::vault::{BuildId, SecretSlot, conclude};
 use crate::views::{HandedOver, Integrity};
 
 /// The ports of a handover.
 pub struct HandoverPorts<'a> {
     pub credentials: &'a dyn CredentialRepository,
-    pub secrets: &'a dyn SecretVault,
-    /// A vault of its own that keeps a copy of each secret until the new build confirmed it,
-    /// so a handover cut short loses nothing; the next one puts such a copy back.
-    pub hold: &'a dyn SecretVault,
+    pub secrets: &'a dyn CredentialSecrets,
     pub receiver: &'a dyn SecretReceiver,
     pub integrity: &'a dyn IntegrityGuard,
+    pub work: &'a dyn UnitOfWork,
 }
 
 /// Moves secrets from this build to another one, so the system's secret store ties each secret
@@ -37,19 +37,38 @@ impl<'a> HandOverSecrets<'a> {
         Self { ports, gate }
     }
 
-    /// Asks the owner once, naming the binary, then gives it each stored secret (only `names`
-    /// when some are given). A full handover (no names) also releases the seal, so it asks even
-    /// with no secret when the database is sealed. A secret the new build cannot take, or one
-    /// marked as stored that the keychain does not have, makes it fail with
-    /// `HandoverIncomplete`, and the seal stays.
+    /// Asks the owner once, naming the binary, then gives it each stored secret it does not hold
+    /// yet (only `names` when some are given): the new build writes a new version, which becomes
+    /// current in this database, and only then does this build's entry go. A run cut short is
+    /// resumed by the next one, which skips what the new build already holds. A full handover
+    /// (no names) also releases the seal once every stored secret is with the new build, so it
+    /// asks even with nothing to move when the database is sealed; anything left makes it fail
+    /// with `HandoverIncomplete`, and the seal stays.
     pub fn execute(&self, binary: &Path, names: &[String]) -> Result<HandedOver, AppError> {
+        let target = Target::Build(self.ports.receiver.identify(binary)?);
+        self.run(binary, names, &target)
+    }
+
+    /// The way back to rustymem 0.8 (decision 0029): like [`Self::execute`], but the older build
+    /// at `binary` keeps each secret in the shared service, and this database then reads it from
+    /// there; together with the database copy taken before the upgrade it undoes the move.
+    pub fn back_to_shared(&self, binary: &Path, names: &[String]) -> Result<HandedOver, AppError> {
+        self.run(binary, names, &Target::Shared)
+    }
+
+    // One handover to a target.
+    fn run(
+        &self,
+        binary: &Path,
+        names: &[String],
+        target: &Target,
+    ) -> Result<HandedOver, AppError> {
         let wanted = names
             .iter()
             .map(|name| CredentialName::new(name))
             .collect::<Result<Vec<_>, _>>()?;
-        let stored = self.stored(&wanted)?;
         let sealed = wanted.is_empty() && self.ports.integrity.integrity()? != Integrity::Unsealed;
-        if stored.is_empty() && !sealed {
+        if self.waiting(&wanted, target)?.is_empty() && !sealed {
             return Ok(HandedOver::default());
         }
         self.gate.admit(SecretRequest {
@@ -57,15 +76,18 @@ impl<'a> HandOverSecrets<'a> {
             credential: None,
             command: Some(CommandLine::from_text(&binary.display().to_string())),
         })?;
-        self.recover_held(&stored)?;
+        // The inventory is taken again after the owner answered, and once more at the end.
         let mut outcome = HandedOver::default();
-        let mut left = Vec::new();
-        for name in stored {
-            match self.ports.secrets.read(&name)? {
-                Some(secret) if self.give(binary, &name, &secret)? => outcome.moved.push(name),
-                _ => left.push(name.as_str().to_owned()),
+        for name in self.waiting(&wanted, target)? {
+            if self.give(binary, &name, target) {
+                outcome.moved.push(name);
             }
         }
+        let left: Vec<String> = self
+            .waiting(&wanted, target)?
+            .iter()
+            .map(|name| name.as_str().to_owned())
+            .collect();
         if !left.is_empty() {
             return Err(AppError::HandoverIncomplete {
                 moved: outcome.moved.len(),
@@ -79,55 +101,80 @@ impl<'a> HandOverSecrets<'a> {
         Ok(outcome)
     }
 
-    // The credentials marked as having a secret, only the wanted ones when some are named.
-    fn stored(&self, wanted: &[CredentialName]) -> Result<Vec<CredentialName>, AppError> {
-        Ok(self
-            .ports
-            .credentials
-            .list(None)?
-            .into_iter()
-            .filter(|credential| credential.secret == SecretState::Stored)
-            .map(|credential| credential.name)
-            .filter(|name| wanted.is_empty() || wanted.contains(name))
-            .collect())
-    }
-
-    // Puts back the copy an interrupted handover kept, when this build lost the secret; a
-    // copy whose secret is here, or that cannot be checked, stays for the owner to look at.
-    fn recover_held(&self, stored: &[CredentialName]) -> Result<(), AppError> {
-        for name in stored {
-            let Some(copy) = self.ports.hold.read(name)? else {
+    // The credentials marked as having a secret that the target build does not hold yet, only
+    // the wanted ones when some are named.
+    fn waiting(
+        &self,
+        wanted: &[CredentialName],
+        target: &Target,
+    ) -> Result<Vec<CredentialName>, AppError> {
+        let mut waiting = Vec::new();
+        for credential in self.ports.credentials.list(None)? {
+            let named = wanted.is_empty() || wanted.contains(&credential.name);
+            if credential.secret != SecretState::Stored || !named {
                 continue;
+            }
+            let held = match (self.ports.secrets.current(&credential.name)?, target) {
+                (SecretSlot::Version { holder, .. }, Target::Build(build)) => {
+                    holder.as_ref() == Some(build)
+                }
+                (slot, Target::Shared) => slot == SecretSlot::Shared,
+                (SecretSlot::Shared, Target::Build(_)) => false,
             };
-            if let Ok(None) = self.ports.secrets.read(name) {
-                self.ports.secrets.store(name, &copy)?;
-                self.ports.hold.delete(name)?;
+            if !held {
+                waiting.push(credential.name);
             }
         }
-        Ok(())
+        Ok(waiting)
     }
 
-    // Keeps a copy, deletes our item, lets the new build store the secret and stores it back if
-    // it could not; whether the new build took it. The copy goes only once the secret is safe
-    // with one of the two builds, so a cut between the steps loses nothing.
-    fn give(
-        &self,
-        binary: &Path,
-        name: &CredentialName,
-        secret: &SecretValue,
-    ) -> Result<bool, AppError> {
-        self.ports.hold.store(name, secret)?;
-        if self.ports.secrets.delete(name).is_err() {
-            self.ports.hold.delete(name)?;
-            return Ok(false);
-        }
-        let taken = self.ports.receiver.receive(binary, name, secret).is_ok();
-        if !taken {
-            self.ports.secrets.store(name, secret)?;
-        }
-        self.ports.hold.delete(name)?;
-        Ok(taken)
+    // Reads the current secret and its slot under the write lock and lets the target build keep
+    // it; this database then points at the new place only if the slot is still the one read, so
+    // a rotation meanwhile is never undone. Whether the target now holds it.
+    fn give(&self, binary: &Path, name: &CredentialName, target: &Target) -> bool {
+        let secrets = self.ports.secrets;
+        let read = in_transaction(self.ports.work, || {
+            Ok((secrets.current(name)?, secrets.read(name)?))
+        });
+        let Ok((slot, Some(secret))) = read else {
+            return false;
+        };
+        let Target::Build(build) = target else {
+            let given = self
+                .ports
+                .receiver
+                .receive(binary, name, None, &secret)
+                .and_then(|()| {
+                    in_transaction(self.ports.work, || {
+                        if secrets.current(name)? == slot {
+                            secrets.retire(name)
+                        } else {
+                            Err(AppError::Conflict)
+                        }
+                    })
+                });
+            return conclude(secrets, &[], given).is_ok();
+        };
+        let Ok(mut staged) = secrets.reserve(name) else {
+            return false;
+        };
+        staged.holder = Some(build.clone());
+        staged.replaces = Some(slot);
+        let given = self
+            .ports
+            .receiver
+            .receive(binary, name, Some(&staged.address), &secret)
+            .and_then(|()| in_transaction(self.ports.work, || secrets.adopt(&staged)));
+        conclude(secrets, std::slice::from_ref(&staged), given).is_ok()
     }
+}
+
+/// Where a handover puts the secrets.
+enum Target {
+    /// Versions written by the build with this id.
+    Build(BuildId),
+    /// The shared service of rustymem 0.8 and older.
+    Shared,
 }
 
 #[cfg(test)]

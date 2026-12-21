@@ -507,6 +507,10 @@ fn a_new_database_asks_before_secrets_and_an_upgraded_one_keeps_its_choice() {
     old.ok(&["list"]);
     old.sql(
         "DELETE FROM settings WHERE key = 'reveal-confirm';
+         DROP TRIGGER settings_keys_are_exact;
+         DROP TABLE secret_journal;
+         DROP TABLE secret_versions;
+         DROP TABLE installation;
          DROP TRIGGER grants_go_with_deleted_credentials;
          DROP TRIGGER grants_go_with_changed_credentials;
          DROP TRIGGER grants_go_with_a_new_window;
@@ -576,8 +580,9 @@ fn backups_copy_the_database_and_keep_the_newest_daily_ones() {
     let daily = sandbox.path("daily");
     fs::create_dir(&daily).unwrap();
     // Another database's backups in the shared folder: never pruned, never taken for ours.
-    for file in ["memory-2000-01-01.db", "memory-2000-01-02.db", "notes.txt"] {
-        fs::write(daily.join(file), "x").unwrap();
+    fs::write(daily.join("notes.txt"), "x").unwrap();
+    for file in ["memory-2000-01-01.db", "memory-2000-01-02.db"] {
+        fs::copy(&copy, daily.join(file)).unwrap();
     }
     assert_eq!(sandbox.code(&["config", "set", "backup-dir", "daily"]), 5);
     sandbox.ok(&["config", "set", "backup-dir", daily.to_str().unwrap()]);
@@ -589,7 +594,7 @@ fn backups_copy_the_database_and_keep_the_newest_daily_ones() {
     // Two older copies of our own, then a new day: the oldest of ours goes.
     fs::remove_file(own.join(&today[0])).unwrap();
     for file in ["memory-2000-01-01.db", "memory-2000-01-02.db"] {
-        fs::write(own.join(file), "x").unwrap();
+        fs::copy(&copy, own.join(file)).unwrap();
     }
     sandbox.ok_with(&["hook", "session-start"], Some("{}"));
     sandbox.ok_with(&["hook", "session-start"], Some("{}"));
@@ -766,14 +771,16 @@ fn doctor_warns_about_a_full_index_and_an_old_or_missing_backup() {
         "{none}"
     );
     // Another database's copy does not count as ours.
-    fs::write(daily.join("memory-2000-01-01.db"), "x").unwrap();
+    let valid = sandbox.path("valid.db");
+    sandbox.ok(&["backup", valid.to_str().unwrap()]);
+    fs::copy(&valid, daily.join("memory-2000-01-01.db")).unwrap();
     assert!(sandbox.ok(&["doctor"]).contains("but none"));
     sandbox.ok_with(&["hook", "session-start"], Some("{}"));
     let own = own_backups(&daily);
     for file in files_in(&own) {
         fs::remove_file(own.join(file)).unwrap();
     }
-    fs::write(own.join("memory-2000-01-01.db"), "x").unwrap();
+    fs::copy(&valid, own.join("memory-2000-01-01.db")).unwrap();
     let old = sandbox.ok(&["doctor"]);
     assert!(
         old.contains("warning: the newest daily backup is memory-2000-01-01.db"),
@@ -784,6 +791,34 @@ fn doctor_warns_about_a_full_index_and_an_old_or_missing_backup() {
     let fresh = sandbox.ok(&["doctor"]);
     assert!(!fresh.contains("daily backup is"), "{fresh}");
     assert!(!fresh.contains("none"), "{fresh}");
+}
+
+#[test]
+fn a_damaged_copy_of_today_is_kept_reported_and_stops_the_pruning() {
+    let sandbox = Sandbox::new();
+    sandbox.ok(&["add", "note", "-t", "general", "-d", "Kept in the copy"]);
+    let daily = sandbox.path("daily");
+    fs::create_dir(&daily).unwrap();
+    sandbox.ok(&["config", "set", "backup-dir", daily.to_str().unwrap()]);
+    sandbox.ok(&["config", "set", "backup-keep", "1"]);
+    sandbox.ok_with(&["hook", "session-start"], Some("{}"));
+    let own = own_backups(&daily);
+    let today = files_in(&own).remove(0);
+    let older = own.join("memory-2000-01-01.db");
+    fs::copy(own.join(&today), &older).unwrap();
+    // The copy of today is cut to a byte.
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(own.join(&today))
+        .unwrap();
+    file.set_len(1).unwrap();
+    drop(file);
+    let shown = sandbox.ok_with(&["hook", "session-start"], Some("{}"));
+    assert!(shown.contains("is not a valid database"), "{shown}");
+    assert_eq!(fs::metadata(own.join(&today)).unwrap().len(), 1);
+    assert!(older.exists(), "nothing was pruned");
+    let doctor = sandbox.ok(&["doctor"]);
+    assert!(doctor.contains("daily backups: 1 in"), "{doctor}");
 }
 
 const BUNDLE_PASSPHRASE: &str = "correct horse battery staple\n";

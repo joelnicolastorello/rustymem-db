@@ -37,7 +37,7 @@ fn reuse_note(request: &SecretRequest, name: &str, minutes: u32) -> String {
         return String::new();
     }
     format!(
-        " Allowing it also lets the same kind of use ({}) of the credential {name} through without asking for the next {minutes} minutes.",
+        " Allowing it also lets any {} use of the credential {name}, with any command or path, not only this one, through without asking for the next {minutes} minutes.",
         request.action.as_str()
     )
 }
@@ -61,10 +61,13 @@ fn wants(request: &SecretRequest, name: &str) -> String {
             let cut = cut_note(command);
             format!("give the secret of the credential {name} to this command: {shown}{cut}")
         }
+        SecretAction::WidenWindow => match &request.command {
+            Some(change) => format!("{}: {}", wants_for_all(request.action), change.as_str()),
+            None => wants_for_all(request.action).to_owned(),
+        },
         SecretAction::MigrateExport
         | SecretAction::DisableConfirm
         | SecretAction::EnableExec
-        | SecretAction::WidenWindow
         | SecretAction::Reseal => wants_for_all(request.action).to_owned(),
         SecretAction::Ssh => {
             let shown = request.command.as_ref().map_or("?", CommandLine::as_str);
@@ -86,7 +89,9 @@ fn wants(request: &SecretRequest, name: &str) -> String {
             format!("send the secret of the credential {name} with this request: {shown}{cut}")
         }
         SecretAction::Repin => {
-            format!("replace or clear the pinned ssh host keys of the credential {name}")
+            let change = request.command.as_ref().map_or("?", CommandLine::as_str);
+            let cut = cut_note(request.command.as_ref());
+            format!("change the trusted ssh host keys of the credential {name}, {change}{cut}")
         }
         SecretAction::Manage => {
             let change = request.command.as_ref().map_or("?", CommandLine::as_str);
@@ -131,7 +136,7 @@ pub(crate) const fn not_approved(refusal: Refusal) -> &'static str {
             "secret not handed out: `cred exec` never gives a secret to a shell, an interpreter, a wrapper or a program that prints its environment; name the program that uses it (for example `sshpass -e ssh`, `psql` or `curl`)"
         }
         Refusal::Unbound => {
-            "secret not handed out: through `rustymem agent` (a sandboxed assistant), `rustymem ssh` uses only credentials bound to their host; the owner binds one with `rustymem cred bind NAME on`"
+            "secret not handed out: through `rustymem agent` (a sandboxed assistant), `rustymem ssh` and `rustymem http` use only credentials bound to their host; the owner binds one with `rustymem cred bind NAME on`"
         }
         Refusal::ExecOff => {
             "secret not handed out: `cred exec` is off (strict mode, or the seal is broken); use `rustymem ssh` or `rustymem http`, or the owner runs `rustymem config set exec on`"
@@ -140,7 +145,7 @@ pub(crate) const fn not_approved(refusal: Refusal) -> &'static str {
             "secret not handed out: the security settings changed outside rustymem (the seal is broken); check `rustymem doctor`, and the owner runs `rustymem cred seal` if the change was theirs"
         }
         Refusal::Bound => {
-            "secret not handed out: the credential is bound to its host, so only `rustymem ssh NAME -- COMMAND` uses it and its host, port, user and kind stay as stored; `rustymem cred bind NAME off` frees it after the owner approves"
+            "secret not handed out: the credential is bound to its host, so only `rustymem ssh NAME -- COMMAND` and `rustymem http NAME PATH` use it and its host, port, user and kind stay as stored; `rustymem cred bind NAME off` frees it after the owner approves"
         }
     }
 }
@@ -156,7 +161,11 @@ pub fn owner_reason(request: &SecretRequest, reuse_minutes: u32) -> String {
     let mut reason = owner_action(request, name);
     reason.push_str(cut_note(request.command.as_ref()));
     if reuse_minutes > 0 {
-        reason.push_str(", and allow the same for ");
+        reason.push_str(", and allow any ");
+        reason.push_str(request.action.as_str());
+        reason.push_str(" use of ");
+        reason.push_str(name);
+        reason.push_str(", with any command, for ");
         reason.push_str(&reuse_minutes.to_string());
         reason.push_str(" minutes without asking");
     }
@@ -190,9 +199,15 @@ fn owner_action(request: &SecretRequest, name: &str) -> String {
             let command = request.command.as_ref().map_or("?", CommandLine::as_str);
             format!("send the password of the credential {name} with: {command}")
         }
-        SecretAction::Repin => format!("change the trusted host keys of the credential {name}"),
+        SecretAction::Repin => {
+            let change = request.command.as_ref().map_or("?", CommandLine::as_str);
+            format!("change the trusted host keys of the credential {name}, {change}")
+        }
         SecretAction::EnableExec => "let programs receive passwords again".to_owned(),
-        SecretAction::WidenWindow => "remember approvals for longer".to_owned(),
+        SecretAction::WidenWindow => {
+            let change = request.command.as_ref().map_or("", CommandLine::as_str);
+            format!("remember approvals for longer, {change}")
+        }
         SecretAction::Reseal => "seal the security settings as yours".to_owned(),
         SecretAction::Manage => {
             let change = request.command.as_ref().map_or("?", CommandLine::as_str);
@@ -248,7 +263,7 @@ pub(crate) fn handed_over(outcome: &HandedOver) -> String {
 /// Then one `pending NAME` line per secret left, for scripts (`rekey-keychain-macos.sh`).
 pub(crate) fn handover_incomplete(moved: usize, left: &[String]) -> String {
     let mut text = format!(
-        "secrets handed over: {moved}; not taken by the new build, still with this one: {}; run `cred handover --to BINARY NAME...` again for them (the seal stays with this build)",
+        "secrets handed over: {moved}; left where they were: {}; run the same `cred handover` again once the cause is fixed (what already moved is skipped, and the seal stays with this build)",
         left.join(", ")
     );
     for name in left {
@@ -275,7 +290,7 @@ pub(crate) fn binding_changed(credential: &Credential) -> String {
     let name = credential.name.as_str();
     match credential.binding {
         Binding::Bound => format!(
-            "credential bound: {name}; only `rustymem ssh {name} -- COMMAND` uses its secret now, against its stored host\n"
+            "credential bound: {name}; only `rustymem ssh {name} -- COMMAND` and `rustymem http {name} PATH` use its secret now, against its stored host\n"
         ),
         Binding::Open => format!("credential unbound: {name}; `cred exec` may use it again\n"),
     }
@@ -314,6 +329,43 @@ mod tests {
         assert!(question.contains("box"), "{question}");
         assert!(!approval_question(&request, 0).contains("minutes"));
         assert!(owner_reason(&request, 30).contains("30 minutes"));
+    }
+
+    #[test]
+    fn every_channel_says_the_whole_scope_of_a_question() {
+        let request = exec(CommandLine::from_parts(["psql", "-h", "db"]));
+        let question = approval_question(&request, 30);
+        assert!(question.contains("with any command or path, not only this one"));
+        assert!(owner_reason(&request, 30).contains("allow any exec use of box, with any command"));
+        let repin = SecretRequest {
+            action: SecretAction::Repin,
+            credential: Some(CredentialName::new("box").unwrap()),
+            command: Some(CommandLine::from_text(
+                "10.0.0.5:22 from a scan: none to SHA256:x",
+            )),
+        };
+        for text in [approval_question(&repin, 0), owner_reason(&repin, 0)] {
+            assert!(text.contains("none to SHA256:x"), "{text}");
+        }
+        let window = SecretRequest {
+            action: SecretAction::WidenWindow,
+            credential: None,
+            command: Some(CommandLine::from_text("0 to 30 minutes")),
+        };
+        for text in [approval_question(&window, 0), owner_reason(&window, 0)] {
+            assert!(text.contains("0 to 30 minutes"), "{text}");
+        }
+        let bind = SecretRequest {
+            action: SecretAction::Manage,
+            credential: Some(CredentialName::new("box").unwrap()),
+            command: Some(CommandLine::from_text("bind to ssh host h port 22 user u")),
+        };
+        for text in [approval_question(&bind, 0), owner_reason(&bind, 0)] {
+            assert!(
+                text.contains("bind to ssh host h") && !text.contains(": ?"),
+                "{text}"
+            );
+        }
     }
 
     #[test]

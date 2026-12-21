@@ -286,6 +286,10 @@ impl DatabaseBackup for SealKeeper<'_> {
         self.store.change_mark()
     }
 
+    fn holds_history(&self) -> Result<bool, AppError> {
+        self.store.holds_history()
+    }
+
     // The rows are replaced and, when the state was intact just before, sealed in the same
     // transaction, so a restored state is never published unsealed by mistake.
     fn restore(&self, image: &[u8]) -> Result<(), AppError> {

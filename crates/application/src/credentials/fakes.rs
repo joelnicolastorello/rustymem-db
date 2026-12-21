@@ -9,7 +9,8 @@ use rustymem_domain::{
 };
 
 use crate::error::AppError;
-use crate::ports::{CredentialRepository, SecretVault, SshConnector, UnitOfWork};
+use crate::ports::{CredentialRepository, SecretReader, SshConnector, UnitOfWork};
+use crate::vault::SecretSlot;
 use crate::views::SshTarget;
 
 /// The credential `box` (`root` at port 2222, secret `p4ss`) and what the connector ran:
@@ -80,15 +81,12 @@ impl CredentialRepository for Shelf {
     }
 }
 
-impl SecretVault for Shelf {
-    fn store(&self, _: &CredentialName, _: &SecretValue) -> Result<(), AppError> {
-        Ok(())
-    }
+impl SecretReader for Shelf {
     fn read(&self, _: &CredentialName) -> Result<Option<SecretValue>, AppError> {
         Ok(Some(SecretValue::new("p4ss").unwrap()))
     }
-    fn delete(&self, _: &CredentialName) -> Result<(), AppError> {
-        Ok(())
+    fn current(&self, _: &CredentialName) -> Result<SecretSlot, AppError> {
+        Ok(SecretSlot::Shared)
     }
 }
 

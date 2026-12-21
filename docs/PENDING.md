@@ -15,27 +15,26 @@ why things are the way they are.
 
 ## To do
 
+- Try the versioned keychain entries (decision 0029) on the real macOS keychain before 0.9.0 is
+  installed over real secrets: a 0.8.2 → 0.9 install with a throwaway database and a test
+  credential (the `handover.db` recognition, then `cred handover --in-place`), a 0.9 → 0.9
+  handover between two ad-hoc builds, the `security` fallback when the old build may not delete
+  a retired version, `--shared` back to 0.8.2, and both installers resumed after a cut in each
+  phase. Only `sh -n` checked the scripts here.
+- The scripts have no automated test with stand-in binaries for a failed copy or rename (review
+  4, finding 6).
+
 - Linux sandbox: check that denying the session bus socket keeps a sandboxed program away from
   the Secret Service while `allowAllUnixSockets` is on, and try the agent on a Linux desktop
   (tried only in an LXC container, 2026-12-19). One of five `rustymem ssh` runs through the macOS
   agent was refused by the server once and never again.
-- A keychain namespace per database (decisions 0026 and 0027). Every installation shares the service
-  `rustymem-db`, so two databases of one user see the same secrets; `cred rm` and `doctor` no
-  longer delete what they do not own, but a second database can still read or overwrite a
-  secret of the same name. Plan: the namespace in a database row, the sender of `cred handover`
-  passing it to the receiver explicitly, and a bridge that reads the old service for one
-  release. Needs a try on the real macOS keychain with the rekey script before it ships.
 - Search speed with many matches: sorting by BM25 uses a temporary structure (about 3 ms with
   10,000 matching memories in the 0.8.2 review). Measure frequent and rare prefixes, selective
   topics, archived memories and the any-word fallback on real data before adding prefix indexes
   or changing the ranking (decision 0026).
 - A total limit for `find` across memories and credentials, with a fair split; today the limit
   applies to each kind apart, as the help says, and ties are broken by name.
-- Keychain writes are undone by hand when the commit fails (decision 0026); a crash between the
-  keychain write and the commit still leaves the keychain ahead of the database, and between a
-  failed commit and the put-back another process can store a newer value that the put-back
-  overwrites (decision 0027, finding 7). Versioned entries with the current one committed in
-  SQLite, and a journal of pending changes replayed at start, would close both.
+- Export could warn when an existing destination folder is open to others.
 - Strict mode (`exec off`) by default for new installations (decision 0027, finding 15): waits
   for the owner's decision, since it changes how every current user works.
 - `doctor` still coordinates its queries in the presentation layer; a diagnosis query in the
@@ -75,8 +74,13 @@ why things are the way they are.
 - Without pins, `rustymem ssh` trusts a host key the first time it sees the host
   (`accept-new`). The askpass channel needs OpenSSH 8.4 or later (`SSH_ASKPASS_REQUIRE`).
 - `cred handover` exits 7 when it leaves secrets behind (decision 0026); install scripts
-  older than this release read only its report. Why macOS refused the installed 0.7.0 build the deletion of its own items is not
+  older than 0.8.2 read only its report. Why macOS refused the installed 0.7.0 build the deletion of its own items is not
   known; the items had been created by the build in `target/release`, before it was copied.
+- A copy of a database file reads secrets but changes none until `cred claim`; a copy put back
+  over its original may point at versions deleted since (decision 0029). Carry secrets with
+  `migrate export` and `migrate import`.
+- Moving a secret out of the shared service of 0.8 deletes that name's shared entry, which
+  another 0.8 database of the same user may still read (decision 0029).
 - Each local reinstall costs two approvals on macOS: one for `cred handover`, one for
   `cred seal`.
 - The hardened runtime that keeps `DYLD_INSERT_LIBRARIES` out of rustymem applies to macOS builds

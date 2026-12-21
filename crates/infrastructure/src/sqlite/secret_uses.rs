@@ -59,6 +59,21 @@ impl SecretUseLog for SqliteStore {
     }
 }
 
+const ALL: &str = "SELECT at, action, credential, command, outcome FROM secret_uses";
+
+impl SqliteStore {
+    /// Reads every log row through the domain rules, so a restored image with an entry this
+    /// build cannot show is refused before it is used.
+    pub(super) fn check_secret_uses(&self) -> Result<(), AppError> {
+        let mut statement = self.connection.prepare(ALL).map_err(storage)?;
+        let rows = statement.query_map([], raw_use).map_err(storage)?;
+        for row in rows {
+            into_use(row.map_err(storage)?)?;
+        }
+        Ok(())
+    }
+}
+
 /// The columns of one row, as stored.
 type RawUse = (i64, String, Option<String>, Option<String>, String);
 

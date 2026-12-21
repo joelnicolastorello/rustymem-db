@@ -1,30 +1,38 @@
-//! Use case: the receiving side of `cred handover` (decision 0027), run by the new build.
+//! Use case: the receiving side of `cred handover` (decisions 0027 and 0029), run by the new
+//! build.
 
 use rustymem_domain::{CredentialName, SecretValue};
 
 use crate::error::AppError;
-use crate::ports::SecretVault;
+use crate::ports::AddressedEntries;
+use crate::vault::EntryAddress;
 
-/// Keeps a secret handed over by the build being replaced, byte for byte, and confirms only
-/// after reading it back.
+/// Keeps a secret handed over by the build being replaced, byte for byte, in the entry the
+/// sender reserved (or, for a sender of 0.8, in the shared service), and confirms only after
+/// reading it back.
 pub struct ReceiveSecret<'a> {
-    secrets: &'a dyn SecretVault,
+    entries: &'a dyn AddressedEntries,
 }
 
 impl<'a> ReceiveSecret<'a> {
     /// Wires the use case.
     #[must_use]
-    pub fn new(secrets: &'a dyn SecretVault) -> Self {
-        Self { secrets }
+    pub fn new(entries: &'a dyn AddressedEntries) -> Self {
+        Self { entries }
     }
 
-    /// Stores `secret` exactly as given (no line break is dropped), reads it back and returns
-    /// how many bytes are kept; a read-back that differs is a keychain failure.
-    pub fn execute(&self, name: &str, secret: &str) -> Result<usize, AppError> {
+    /// Stores `secret` exactly as given (no line break is dropped) at `at`, reads it back and
+    /// returns how many bytes are kept; a read-back that differs is a keychain failure.
+    pub fn execute(
+        &self,
+        name: &str,
+        at: Option<&EntryAddress>,
+        secret: &str,
+    ) -> Result<usize, AppError> {
         let name = CredentialName::new(name)?;
         let secret = SecretValue::from_stored(secret)?;
-        self.secrets.store(&name, &secret)?;
-        match self.secrets.read(&name)? {
+        self.entries.write(&name, at, &secret)?;
+        match self.entries.read(&name, at)? {
             Some(kept) if kept == secret => Ok(kept.expose().len()),
             _ => Err(AppError::SecretStore {
                 detail: format!("{} was not kept as it was given", name.as_str()),
@@ -52,8 +60,13 @@ mod tests {
         trims: bool,
     }
 
-    impl SecretVault for Vault {
-        fn store(&self, _: &CredentialName, secret: &SecretValue) -> Result<(), AppError> {
+    impl AddressedEntries for Vault {
+        fn write(
+            &self,
+            _: &CredentialName,
+            _: Option<&EntryAddress>,
+            secret: &SecretValue,
+        ) -> Result<(), AppError> {
             let value = if self.trims {
                 SecretValue::new(secret.expose())?
             } else {
@@ -62,11 +75,12 @@ mod tests {
             *self.kept.borrow_mut() = Some(value);
             Ok(())
         }
-        fn read(&self, _: &CredentialName) -> Result<Option<SecretValue>, AppError> {
+        fn read(
+            &self,
+            _: &CredentialName,
+            _: Option<&EntryAddress>,
+        ) -> Result<Option<SecretValue>, AppError> {
             Ok(self.kept.borrow().clone())
-        }
-        fn delete(&self, _: &CredentialName) -> Result<(), AppError> {
-            Ok(())
         }
     }
 
@@ -76,7 +90,9 @@ mod tests {
             kept: RefCell::new(None),
             trims: false,
         };
-        let bytes = ReceiveSecret::new(&vault).execute("box", "key\n").unwrap();
+        let bytes = ReceiveSecret::new(&vault)
+            .execute("box", None, "key\n")
+            .unwrap();
         assert_eq!(bytes, 4);
         assert_eq!(vault.kept.borrow().as_ref().unwrap().expose(), "key\n");
     }
@@ -88,8 +104,16 @@ mod tests {
             trims: true,
         };
         assert!(matches!(
-            ReceiveSecret::new(&vault).execute("box", "key\n"),
+            ReceiveSecret::new(&vault).execute("box", None, "key\n"),
             Err(AppError::SecretStore { .. })
         ));
+    }
+
+    #[test]
+    fn an_address_must_be_a_namespace_and_a_version() {
+        assert!(EntryAddress::parse(&"a".repeat(32), 3).is_ok());
+        assert!(EntryAddress::parse(&"A".repeat(32), 3).is_err());
+        assert!(EntryAddress::parse("../x", 3).is_err());
+        assert!(EntryAddress::parse(&"a".repeat(32), 0).is_err());
     }
 }

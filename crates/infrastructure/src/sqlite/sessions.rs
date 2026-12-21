@@ -25,6 +25,27 @@ WHERE hook_sessions.transcript_offset = ?6
 
 const PRUNE: &str = "DELETE FROM hook_sessions WHERE updated_at < ?1";
 
+const ALL: &str = r"
+SELECT session_id, transcript_offset, calls_since_save, reminders FROM hook_sessions";
+
+impl SqliteStore {
+    /// Reads every session row as `load` would, so a restored image whose counters this build
+    /// cannot hold is refused before it is used.
+    pub(super) fn check_sessions(&self) -> Result<(), AppError> {
+        let mut statement = self.connection.prepare(ALL).map_err(storage)?;
+        let mut found = statement.query([]).map_err(storage)?;
+        while let Some(row) = found.next().map_err(storage)? {
+            let id: String = row.get(0).map_err(storage)?;
+            SessionId::new(&id)?;
+            let offset: i64 = row.get(1).map_err(storage)?;
+            u64::try_from(offset).map_err(|_| corrupt("transcript_offset"))?;
+            rows::count(row, 2).map_err(storage)?;
+            rows::count(row, 3).map_err(storage)?;
+        }
+        Ok(())
+    }
+}
+
 impl SessionRepository for SqliteStore {
     fn load(&self, session: &SessionId) -> Result<SessionState, AppError> {
         let found = self

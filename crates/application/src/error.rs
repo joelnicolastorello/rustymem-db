@@ -57,6 +57,14 @@ pub enum AppError {
     /// again decides on the new state.
     #[error("changed by another command meanwhile")]
     Conflict,
+    /// A file under a daily backup's name is not a valid copy of the database; it was kept and
+    /// no backup was counted or deleted for it.
+    #[error("daily backup is not a valid database: {name}")]
+    BackupInvalid { name: String },
+    /// This database file is not where its keychain namespace was claimed (a copy, or a file
+    /// that moved): it reads secrets but never writes or deletes one until `cred claim`.
+    #[error("database file is a copy or moved; its keychain entries are read-only")]
+    ForeignCopy,
     /// `cred handover` moved `moved` secrets and left these with this build; the seal stays.
     #[error("handover incomplete: {left:?} left with this build")]
     HandoverIncomplete { moved: usize, left: Vec<String> },
@@ -80,9 +88,10 @@ pub enum Refusal {
     /// line (a shell, an interpreter or an environment printer).
     Program,
     /// `cred exec` with a bound credential, or a new host, port, user or kind for one: only
-    /// `rustymem ssh` uses its secret, against the stored destination (decision 0022).
+    /// `rustymem ssh` and `rustymem http` use its secret, against the stored destination
+    /// (decision 0022).
     Bound,
-    /// `rustymem ssh` through the agent with a credential that is not bound: a sandboxed
-    /// assistant could have pointed it at another host (decision 0023).
+    /// `rustymem ssh` or `rustymem http` through the agent with a credential that is not bound:
+    /// a sandboxed assistant could have pointed it at another host (decision 0023).
     Unbound,
 }

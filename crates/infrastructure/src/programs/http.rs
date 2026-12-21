@@ -18,10 +18,12 @@ const CURL: &str = "/usr/bin/curl";
 #[cfg(windows)]
 const CURL: &str = r"C:\Windows\System32\curl.exe";
 
-/// `-q` (first) skips every curlrc; only HTTPS, no redirect, a time limit, errors shown, and an
+/// `-q` (first) skips every curlrc; the URL is taken as written (no `[1-9]` or `{a,b}` ranges,
+/// so one approval is one request); only HTTPS, no redirect, a time limit, errors shown, and an
 /// HTTP error status ends with exit code 22 after printing the body.
-const ARGUMENTS: [&str; 13] = [
+const ARGUMENTS: [&str; 14] = [
     "-q",
+    "--globoff",
     "--config",
     "-",
     "--proto",
@@ -150,5 +152,7 @@ mod tests {
     fn curl_reads_no_configuration_of_its_own() {
         assert_eq!(ARGUMENTS[0], "-q");
         assert!(ARGUMENTS.contains(&"=https"));
+        // `[1-2]` in an approved path never turns into two requests.
+        assert!(ARGUMENTS.contains(&"--globoff"));
     }
 }

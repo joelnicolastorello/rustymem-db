@@ -105,6 +105,8 @@ mod tests {
             "cred exec box -- sshpass -e ssh h",
             "cred rm box",
             "cred handover --to /tmp/evil",
+            "cred handover --in-place",
+            "cred claim",
             "migrate export /tmp/x",
             "export /tmp/x",
             "import /tmp/x",

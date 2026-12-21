@@ -82,7 +82,7 @@ pub(super) fn credential(row: &Row<'_>) -> rusqlite::Result<Credential> {
         } else {
             Binding::Open
         },
-        host_keys: optional(row, 11, HostKeys::parse)?,
+        host_keys: optional(row, 11, HostKeys::from_stored)?,
         created: Timestamp::from_unix_seconds(row.get(8)?),
         updated: Timestamp::from_unix_seconds(row.get(9)?),
     })

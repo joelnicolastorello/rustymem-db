@@ -8,7 +8,7 @@ use rustymem_domain::{
 
 use super::{RevealSecret, SecretGate, find_existing};
 use crate::error::{AppError, Refusal};
-use crate::ports::{CredentialRepository, ProgramRunner, SecretVault};
+use crate::ports::{CredentialRepository, ProgramRunner, SecretReader};
 use crate::views::SecretDelivery;
 
 /// What `cred exec` receives.
@@ -25,7 +25,7 @@ pub struct ExecInput {
 /// Starts a program that reads the secret from an environment variable.
 pub struct ExecWithSecret<'a> {
     credentials: &'a dyn CredentialRepository,
-    secrets: &'a dyn SecretVault,
+    secrets: &'a dyn SecretReader,
     programs: &'a dyn ProgramRunner,
     gate: &'a SecretGate<'a>,
 }
@@ -35,7 +35,7 @@ impl<'a> ExecWithSecret<'a> {
     #[must_use]
     pub fn new(
         credentials: &'a dyn CredentialRepository,
-        secrets: &'a dyn SecretVault,
+        secrets: &'a dyn SecretReader,
         programs: &'a dyn ProgramRunner,
         gate: &'a SecretGate<'a>,
     ) -> Self {
@@ -128,15 +128,12 @@ mod tests {
         }
     }
 
-    impl SecretVault for Fake {
-        fn store(&self, _: &CredentialName, _: &SecretValue) -> Result<(), AppError> {
-            Ok(())
-        }
+    impl SecretReader for Fake {
         fn read(&self, _: &CredentialName) -> Result<Option<SecretValue>, AppError> {
             Ok(self.secret.clone())
         }
-        fn delete(&self, _: &CredentialName) -> Result<(), AppError> {
-            Ok(())
+        fn current(&self, _: &CredentialName) -> Result<crate::vault::SecretSlot, AppError> {
+            Ok(crate::vault::SecretSlot::Shared)
         }
     }
 

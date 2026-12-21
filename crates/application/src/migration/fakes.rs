@@ -10,15 +10,17 @@ use rustymem_domain::{
 
 use crate::error::{AppError, BundleFailure};
 use crate::ports::{
-    CredentialRepository, DatabaseBackup, MemoryRepository, MigrationArchive, SecretVault,
-    SettingsRepository, TopicRepository, UnitOfWork,
+    CredentialRepository, CredentialSecrets, DatabaseBackup, MemoryRepository, MigrationArchive,
+    SecretReader, SettingsRepository, TopicRepository, UnitOfWork,
 };
+use crate::vault::fakes::Versions;
+use crate::vault::{SecretSlot, StagedSecret, VaultSummary};
 use crate::views::{MemoryFilter, MemorySummary, MigrationPayload, MigrationSecret, TopicSummary};
 
 /// Keeps the credentials, keychain and bundle in memory and logs every call in order.
 pub(super) struct World {
     credentials: Vec<Credential>,
-    secrets: RefCell<Vec<(String, String)>>,
+    secrets: Versions,
     bundle: RefCell<Option<Vec<(String, String)>>>,
     read_fails: RefCell<bool>,
     restore_fails: RefCell<bool>,
@@ -29,6 +31,8 @@ pub(super) struct World {
     written_meanwhile: Cell<bool>,
     settings: RefCell<Settings>,
     bundle_settings: RefCell<Option<Settings>>,
+    /// The database keeps a secret log or a seal.
+    pub(super) history: Cell<bool>,
 }
 
 impl World {
@@ -40,7 +44,7 @@ impl World {
             .collect();
         Self {
             credentials,
-            secrets: RefCell::new(Vec::new()),
+            secrets: Versions::default(),
             bundle: RefCell::new(None),
             read_fails: RefCell::new(false),
             restore_fails: RefCell::new(false),
@@ -51,6 +55,7 @@ impl World {
             written_meanwhile: Cell::new(false),
             settings: RefCell::new(Settings::default()),
             bundle_settings: RefCell::new(None),
+            history: Cell::new(false),
         }
     }
 
@@ -84,11 +89,9 @@ impl World {
         self.image_expects(&[name]);
     }
 
-    /// Puts a secret in the fake keychain.
+    /// Puts a secret in the fake keychain, as the shared service of 0.8 kept it.
     pub(super) fn keep_secret(&self, name: &str, secret: &str) {
-        self.secrets
-            .borrow_mut()
-            .push((name.to_owned(), secret.to_owned()));
+        self.secrets.share(name, secret);
     }
 
     /// Makes `read` of the archive return one secret.
@@ -113,11 +116,7 @@ impl World {
 
     /// The secret the keychain holds under a name.
     pub(super) fn secret(&self, name: &str) -> Option<String> {
-        self.secrets
-            .borrow()
-            .iter()
-            .find(|(stored, _)| stored == name)
-            .map(|(_, secret)| secret.clone())
+        self.secrets.secret_of(name)
     }
 
     pub(super) fn events(&self) -> Vec<String> {
@@ -165,29 +164,44 @@ impl CredentialRepository for World {
     }
 }
 
-impl SecretVault for World {
-    fn store(&self, name: &CredentialName, secret: &SecretValue) -> Result<(), AppError> {
-        self.note(format!("store {}", name.as_str()));
-        let mut secrets = self.secrets.borrow_mut();
-        secrets.retain(|(stored, _)| stored != name.as_str());
-        secrets.push((name.as_str().to_owned(), secret.expose().to_owned()));
-        Ok(())
-    }
+impl SecretReader for World {
     fn read(&self, name: &CredentialName) -> Result<Option<SecretValue>, AppError> {
         self.note(format!("read {}", name.as_str()));
-        let found = self
-            .secrets
-            .borrow()
-            .iter()
-            .find(|(stored, _)| stored == name.as_str())
-            .map(|(_, secret)| SecretValue::new(secret).unwrap());
-        Ok(found)
+        self.secrets.read(name)
     }
-    fn delete(&self, name: &CredentialName) -> Result<(), AppError> {
-        self.secrets
-            .borrow_mut()
-            .retain(|(stored, _)| stored != name.as_str());
-        Ok(())
+    fn current(&self, name: &CredentialName) -> Result<SecretSlot, AppError> {
+        self.secrets.current(name)
+    }
+}
+
+impl CredentialSecrets for World {
+    fn reserve(&self, name: &CredentialName) -> Result<StagedSecret, AppError> {
+        self.secrets.reserve(name)
+    }
+    fn stage(&self, name: &CredentialName, secret: &SecretValue) -> Result<StagedSecret, AppError> {
+        self.note(format!("stage {}", name.as_str()));
+        self.secrets.stage(name, secret)
+    }
+    fn adopt(&self, staged: &StagedSecret) -> Result<(), AppError> {
+        self.note(format!("adopt {}", staged.name.as_str()));
+        self.secrets.adopt(staged)
+    }
+    fn retire(&self, name: &CredentialName) -> Result<(), AppError> {
+        self.note(format!("retire {}", name.as_str()));
+        self.secrets.retire(name)
+    }
+    fn discard(&self, staged: &StagedSecret) -> Result<(), AppError> {
+        self.note(format!("discard {}", staged.name.as_str()));
+        self.secrets.discard(staged)
+    }
+    fn settle(&self) -> Result<usize, AppError> {
+        self.secrets.settle()
+    }
+    fn summary(&self) -> Result<VaultSummary, AppError> {
+        self.secrets.summary()
+    }
+    fn claim_here(&self) -> Result<(), AppError> {
+        self.secrets.claim_here()
     }
 }
 
@@ -221,6 +235,9 @@ impl DatabaseBackup for World {
             self.mark.set(mark + 1);
         }
         Ok(mark)
+    }
+    fn holds_history(&self) -> Result<bool, AppError> {
+        Ok(self.history.get())
     }
     fn restore(&self, image: &[u8]) -> Result<(), AppError> {
         self.note(format!("restore {} bytes", image.len()));
@@ -331,7 +348,13 @@ impl SettingsRepository for World {
 }
 
 impl UnitOfWork for World {
+    // A failed operation leaves the secret records as they were, as a rollback does.
     fn run(&self, operation: &mut dyn FnMut() -> Result<(), AppError>) -> Result<(), AppError> {
-        operation()
+        let before = self.secrets.records.borrow().clone();
+        let result = operation();
+        if result.is_err() {
+            *self.secrets.records.borrow_mut() = before;
+        }
+        result
     }
 }

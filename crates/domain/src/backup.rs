@@ -154,9 +154,16 @@ fn is_date(text: &str) -> bool {
     shaped && (1..=days).contains(&day)
 }
 
-/// The oldest backups beyond the number to keep, oldest first.
+/// The oldest backups beyond the number to keep, oldest first. Only days up to `today` count:
+/// a copy dated later (a clock that was wrong) is neither kept in place of today's nor deleted,
+/// so today's copy always stays.
 #[must_use]
-pub fn expired_backups(mut names: Vec<DailyBackupName>, keep: BackupKeep) -> Vec<DailyBackupName> {
+pub fn expired_backups(
+    mut names: Vec<DailyBackupName>,
+    keep: BackupKeep,
+    today: &DailyBackupName,
+) -> Vec<DailyBackupName> {
+    names.retain(|name| name <= today);
     names.sort();
     names.dedup();
     let keep = usize::try_from(keep.get()).unwrap_or(usize::MAX);
@@ -164,11 +171,17 @@ pub fn expired_backups(mut names: Vec<DailyBackupName>, keep: BackupKeep) -> Vec
     names
 }
 
-/// Whether the newest backup is more than two days old, or there is none; the day counts in UTC.
+/// Whether the newest backup up to today is more than two days old, or there is none; a copy
+/// dated after today does not count, and the day counts in UTC.
 #[must_use]
 pub fn backups_are_stale(names: &[DailyBackupName], now: Timestamp) -> bool {
+    let today = DailyBackupName::of_day(now);
     let limit = DailyBackupName::of_day(now.days_before(2));
-    names.iter().max().is_none_or(|newest| *newest < limit)
+    names
+        .iter()
+        .filter(|name| **name <= today)
+        .max()
+        .is_none_or(|newest| *newest < limit)
 }
 
 #[cfg(test)]
@@ -228,11 +241,27 @@ mod tests {
             name("memory-2026-12-15.db"),
         ];
         let keep = BackupKeep::parse("2").unwrap();
+        let today = name("memory-2026-12-16.db");
         assert_eq!(
-            expired_backups(names.clone(), keep),
+            expired_backups(names.clone(), keep, &today),
             vec![name("memory-2026-12-14.db")]
         );
-        assert_eq!(expired_backups(names, BackupKeep::parse("5").unwrap()), []);
+        assert_eq!(
+            expired_backups(names, BackupKeep::parse("5").unwrap(), &today),
+            []
+        );
+    }
+
+    #[test]
+    fn a_copy_dated_in_the_future_never_pushes_out_today() {
+        let names = vec![name("memory-2027-01-01.db"), name("memory-2026-12-16.db")];
+        let today = name("memory-2026-12-16.db");
+        assert_eq!(
+            expired_backups(names, BackupKeep::parse("1").unwrap(), &today),
+            []
+        );
+        let now = Timestamp::from_unix_seconds(1_797_379_200 + 3600);
+        assert!(backups_are_stale(&[name("memory-2027-01-01.db")], now));
     }
 
     #[test]

@@ -11,7 +11,7 @@ pub use add::{AddMemory, AddMemoryInput};
 pub use append::AppendMemory;
 pub use edit::{EditMemory, EditMemoryInput};
 pub use index::{IndexQueries, memory_index};
-pub use queries::{LONG_MEMORY_BYTES, ListInput, LongMemory, MemoryQueries};
+pub use queries::{LONG_MEMORY_BYTES, ListInput, LongMemory, MAX_SHOWN_NAMES, MemoryQueries};
 pub use status::{ChangeMemoryStatus, StatusChange};
 
 use rustymem_domain::{Memory, MemoryName};
@@ -184,8 +184,9 @@ mod tests {
     fn show_counts_a_read_for_each_memory_it_returns() {
         let store = store();
         let queries = MemoryQueries::new(&store, &store);
+        // A name asked twice is loaded and shown once.
         let twice = ["note".to_owned(), "note".to_owned()];
-        assert_eq!(queries.show(&twice, &store).unwrap().len(), 2);
+        assert_eq!(queries.show(&twice, &store).unwrap().len(), 1);
         assert_eq!(*store.reads.borrow(), [("note".to_owned(), 7)]);
         *store.vanish.borrow_mut() = true;
         assert!(matches!(
@@ -195,6 +196,22 @@ mod tests {
         *store.vanish.borrow_mut() = false;
         store.memory.borrow_mut().take();
         assert!(queries.show(&["note".to_owned()], &store).is_err());
+        assert_eq!(store.reads.borrow().len(), 1);
+    }
+
+    #[test]
+    fn show_takes_a_bounded_number_of_names_and_shows_a_repeated_one_once() {
+        let store = store();
+        let queries = MemoryQueries::new(&store, &store);
+        let many: Vec<String> = (0..=MAX_SHOWN_NAMES).map(|n| format!("m{n}")).collect();
+        assert!(matches!(
+            queries.show(&many, &store),
+            Err(AppError::Invalid(_))
+        ));
+        assert!(store.reads.borrow().is_empty());
+        // A repeated name counts toward the limit but is shown once.
+        let repeated = vec!["note".to_owned(); MAX_SHOWN_NAMES];
+        assert_eq!(queries.show(&repeated, &store).unwrap().len(), 1);
         assert_eq!(store.reads.borrow().len(), 1);
     }
 

@@ -104,7 +104,7 @@ dependencies = [
 
 [[package]]
 name = "architecture-tests"
-version = "0.8.2"
+version = "0.9.0"
 dependencies = [
  "serde_json",
 ]
@@ -1559,7 +1559,7 @@ dependencies = [
 
 [[package]]
 name = "rustymem-application"
-version = "0.8.2"
+version = "0.9.0"
 dependencies = [
  "rustymem-domain",
  "thiserror 2.0.21",
@@ -1567,7 +1567,7 @@ dependencies = [
 
 [[package]]
 name = "rustymem-db"
-version = "0.8.2"
+version = "0.9.0"
 dependencies = [
  "rusqlite",
  "rustymem-application",
@@ -1579,7 +1579,7 @@ dependencies = [
 
 [[package]]
 name = "rustymem-domain"
-version = "0.8.2"
+version = "0.9.0"
 dependencies = [
  "proptest",
  "thiserror 2.0.21",
@@ -1588,7 +1588,7 @@ dependencies = [
 
 [[package]]
 name = "rustymem-infrastructure"
-version = "0.8.2"
+version = "0.9.0"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -1598,6 +1598,7 @@ dependencies = [
  "keyring",
  "robius-authentication",
  "rusqlite",
+ "rustix",
  "rustymem-application",
  "rustymem-domain",
  "serde",
@@ -1609,7 +1610,7 @@ dependencies = [
 
 [[package]]
 name = "rustymem-presentation"
-version = "0.8.2"
+version = "0.9.0"
 dependencies = [
  "clap",
  "rpassword",

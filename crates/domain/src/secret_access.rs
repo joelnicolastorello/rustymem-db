@@ -208,12 +208,19 @@ impl CommandLine {
     /// Cleans a command line already joined, such as a stored one.
     #[must_use]
     pub fn from_text(raw: &str) -> Self {
+        Self::from_text_up_to(raw, COMMAND_MAX)
+    }
+
+    /// Like `from_text` with a longer limit, for a text that must be shown whole (the host keys
+    /// of a new pin).
+    #[must_use]
+    pub fn from_text_up_to(raw: &str, max: usize) -> Self {
         let cleaned: String = raw.chars().map(clean_character).collect();
         let words: Vec<&str> = cleaned.split_whitespace().collect();
         let joined = words.join(" ");
-        let cut = joined.chars().count() > COMMAND_MAX;
+        let cut = joined.chars().count() > max;
         let text = if cut {
-            joined.chars().take(COMMAND_MAX).collect()
+            joined.chars().take(max).collect()
         } else if joined.is_empty() {
             "?".to_owned()
         } else {
@@ -273,8 +280,9 @@ pub struct SecretRequest {
 impl SecretRequest {
     /// The request as the log keeps it: the dialog shows the whole command, the log only what
     /// identifies it. `cred exec` keeps the program and `rustymem ssh` the destination, with the
-    /// count of the other words; `rustymem http` keeps the method and the URL without user,
-    /// query or fragment, which may carry data the caller put there.
+    /// count of the other words; `rustymem http` keeps the method, how the secret was sent
+    /// (`auth=`) and the URL without user, query or fragment, which may carry data the caller
+    /// put there; the body size and the header names are not kept.
     #[must_use]
     pub fn for_log(self) -> Self {
         let kept = match self.action {
@@ -288,7 +296,7 @@ impl SecretRequest {
             let text = if kept == 0 {
                 words
                     .iter()
-                    .take(2)
+                    .filter(|word| !word.starts_with("body=") && !word.starts_with("headers="))
                     .map(|word| bare_url(word))
                     .collect::<Vec<_>>()
                     .join(" ")
@@ -393,6 +401,13 @@ mod tests {
         assert_eq!(
             logged(SecretAction::Http, "GET https://api.example?k=1"),
             "GET https://api.example"
+        );
+        assert_eq!(
+            logged(
+                SecretAction::Http,
+                "POST auth=header:X-Api-Key body=5B https://api.example/v1?key=abc headers=Accept,X-Trace"
+            ),
+            "POST auth=header:X-Api-Key https://api.example/v1"
         );
         assert_eq!(logged(SecretAction::Exec, "/usr/bin/true"), "/usr/bin/true");
         assert_eq!(logged(SecretAction::Repin, "pin box"), "pin box");

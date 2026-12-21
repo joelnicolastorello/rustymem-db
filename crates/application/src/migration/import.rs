@@ -3,14 +3,15 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use rustymem_domain::{CredentialName, Passphrase, SecretValue, SettingKey, Settings};
+use rustymem_domain::{CredentialName, Passphrase, SecretState, SettingKey, Settings};
 
 use crate::error::{AppError, BundleFailure, Entity};
 use crate::ports::{
-    CredentialRepository, DatabaseBackup, MemoryRepository, MigrationArchive, SecretVault,
+    CredentialRepository, CredentialSecrets, DatabaseBackup, MemoryRepository, MigrationArchive,
     SettingsRepository, TopicRepository, UnitOfWork,
 };
 use crate::transaction::in_transaction;
+use crate::vault::{StagedSecret, conclude};
 use crate::views::{ImportedMigration, MemoryFilter, MigrationSecret};
 
 /// What to restore and how.
@@ -31,12 +32,9 @@ pub struct MigrationImportPorts<'a> {
     pub topics: &'a dyn TopicRepository,
     pub credentials: &'a dyn CredentialRepository,
     pub settings: &'a dyn SettingsRepository,
-    pub secrets: &'a dyn SecretVault,
+    pub secrets: &'a dyn CredentialSecrets,
     pub work: &'a dyn UnitOfWork,
 }
-
-/// What the keychain held under a name before the import wrote it.
-type Previous = (CredentialName, Option<SecretValue>);
 
 /// Restores a migration bundle.
 pub struct ImportMigration<'a> {
@@ -51,11 +49,12 @@ impl<'a> ImportMigration<'a> {
     }
 
     /// Opens the bundle and checks its image and its secrets against each other before
-    /// anything changes, so a wrong passphrase or a bad bundle changes nothing. Then, in one
-    /// transaction: refuses a database that holds data (or, on `--replace`, one written to after
-    /// its copy was taken), stores the secrets, replaces the rows and keeps every local
-    /// protection the bundle's settings would weaken. If any step or the commit fails, the
-    /// database is rolled back and the keychain gets back what it held.
+    /// anything changes, so a wrong passphrase or a bad bundle changes nothing. Then writes each
+    /// secret to a new version of its own, and in one transaction: refuses a database that holds
+    /// data (or, on `--replace`, one written to after its copy was taken), marks the local
+    /// secrets for deletion, replaces the rows, makes the new versions current and keeps every
+    /// local protection the bundle's settings would weaken. A failure at any step, the commit
+    /// included, deletes only the new versions; the local secrets go only after the commit.
     pub fn execute(&self, input: &MigrationImportInput) -> Result<ImportedMigration, AppError> {
         let payload = self.ports.archive.read(&input.file, &input.passphrase)?;
         let image_names = self.ports.database.inspect(&payload.database)?;
@@ -67,14 +66,15 @@ impl<'a> ImportMigration<'a> {
         } else {
             None
         };
-        let mut written = Vec::new();
-        let restored = in_transaction(self.ports.work, || {
-            // A failed step takes the keychain back while the write lock is still held.
-            self.restore_locked(copied, &payload.secrets, &payload.database, &mut written)
-                .map_err(|error| self.take_back(&std::mem::take(&mut written), error))
-        });
-        // Only a failed commit leaves secrets written; they are taken back after the rollback.
-        let kept_settings = restored.map_err(|error| self.take_back(&written, error))?;
+        let mut staged = Vec::with_capacity(payload.secrets.len());
+        let written = self
+            .stage_secrets(&payload.secrets, &mut staged)
+            .and_then(|()| {
+                in_transaction(self.ports.work, || {
+                    self.restore_locked(copied, &staged, &payload.database)
+                })
+            });
+        let kept_settings = conclude(self.ports.secrets, &staged, written)?;
         Ok(ImportedMigration {
             secrets: payload.secrets.len(),
             database_bytes: payload.database.len(),
@@ -83,18 +83,37 @@ impl<'a> ImportMigration<'a> {
         })
     }
 
-    // The steps inside the transaction; `written` keeps what the keychain held.
+    // Writes each secret of the bundle to a new version; `staged` keeps what was written, so a
+    // failure deletes exactly those.
+    fn stage_secrets(
+        &self,
+        entries: &[MigrationSecret],
+        staged: &mut Vec<StagedSecret>,
+    ) -> Result<(), AppError> {
+        for entry in entries {
+            staged.push(self.ports.secrets.stage(&entry.name, &entry.secret)?);
+        }
+        Ok(())
+    }
+
+    // The steps inside the transaction.
     fn restore_locked(
         &self,
         copied: Option<i64>,
-        secrets: &[MigrationSecret],
+        staged: &[StagedSecret],
         image: &[u8],
-        written: &mut Vec<Previous>,
     ) -> Result<Vec<SettingKey>, AppError> {
         self.guard(copied)?;
-        *written = self.store_secrets(secrets)?;
+        for credential in self.ports.credentials.list(None)? {
+            if credential.secret == SecretState::Stored {
+                self.ports.secrets.retire(&credential.name)?;
+            }
+        }
         let local = self.ports.settings.load()?;
         self.ports.database.restore(image)?;
+        for entry in staged {
+            self.ports.secrets.adopt(entry)?;
+        }
         self.keep_protections(&local)
     }
 
@@ -126,54 +145,20 @@ impl<'a> ImportMigration<'a> {
         for key in &changed {
             self.ports.settings.store(*key, &kept)?;
         }
+        // What the database now gives back must be what was worked out, or a stored row the
+        // reader reads differently from the writer would keep a weaker value in force.
+        if self.ports.settings.load()? != kept {
+            return Err(AppError::Bundle(BundleFailure::DatabaseImage));
+        }
         Ok(changed)
     }
 
-    // Stores each secret, remembering what the keychain held; a failure takes back the ones
-    // already written.
-    fn store_secrets(&self, entries: &[MigrationSecret]) -> Result<Vec<Previous>, AppError> {
-        let mut written = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let previous = match self.ports.secrets.read(&entry.name) {
-                Ok(previous) => previous,
-                Err(error) => return Err(self.take_back(&written, error)),
-            };
-            written.push((entry.name.clone(), previous));
-            if let Err(error) = self.ports.secrets.store(&entry.name, &entry.secret) {
-                return Err(self.take_back(&written, error));
-            }
-        }
-        Ok(written)
-    }
-
-    // Gives the keychain back what it held, newest first; the original error is kept, with the
-    // names that could not be taken back.
-    fn take_back(&self, written: &[Previous], error: AppError) -> AppError {
-        let failed: Vec<&str> = written
-            .iter()
-            .rev()
-            .filter(|(name, previous)| {
-                match previous {
-                    Some(old) => self.ports.secrets.store(name, old),
-                    None => self.ports.secrets.delete(name),
-                }
-                .is_err()
-            })
-            .map(|(name, _)| name.as_str())
-            .collect();
-        if failed.is_empty() {
-            return error;
-        }
-        AppError::SecretStore {
-            detail: format!("{error}; not taken back: {}", failed.join(", ")),
-        }
-    }
-
     // Whether the current database holds anything of its own: a memory (archived or not), a
-    // credential, a described topic or a changed setting.
+    // credential, a described topic, a changed setting, an entry in the secret log or a seal.
     fn holds_data(&self) -> Result<bool, AppError> {
         let memories = self.ports.memories;
-        Ok(!memories.summaries(&MemoryFilter::Active)?.is_empty()
+        Ok(self.ports.database.holds_history()?
+            || !memories.summaries(&MemoryFilter::Active)?.is_empty()
             || !memories.summaries(&MemoryFilter::Archived)?.is_empty()
             || !self.ports.credentials.list(None)?.is_empty()
             || self
@@ -250,7 +235,12 @@ mod tests {
         assert_eq!((done.secrets, done.safety_copy), (1, None));
         assert_eq!(
             world.events(),
-            ["read in.bundle", "read box", "store box", "restore 4 bytes"]
+            [
+                "read in.bundle",
+                "stage box",
+                "restore 4 bytes",
+                "adopt box"
+            ]
         );
     }
 
@@ -265,9 +255,9 @@ mod tests {
             [
                 "read in.bundle",
                 "copy_to before.db",
-                "read other",
-                "store other",
-                "restore 4 bytes"
+                "stage other",
+                "restore 4 bytes",
+                "adopt other"
             ]
         );
     }
@@ -320,7 +310,15 @@ mod tests {
             import(&world).execute(&input(true)),
             Err(AppError::Conflict)
         ));
-        assert_eq!(world.events(), ["read in.bundle", "copy_to before.db"]);
+        assert_eq!(
+            world.events(),
+            [
+                "read in.bundle",
+                "copy_to before.db",
+                "stage other",
+                "discard other"
+            ]
+        );
         assert_eq!(world.secret("other"), None);
     }
 
@@ -353,5 +351,16 @@ mod tests {
             import(&world).execute(&input(false)),
             Err(AppError::AlreadyExists { .. })
         ));
+    }
+
+    #[test]
+    fn a_secret_log_or_a_seal_alone_needs_replace_and_its_safety_copy() {
+        let world = World::with_credentials(&[]);
+        world.history.set(true);
+        assert!(matches!(
+            import(&world).execute(&input(false)),
+            Err(AppError::AlreadyExists { .. })
+        ));
+        assert_eq!(world.events(), ["read in.bundle"]);
     }
 }

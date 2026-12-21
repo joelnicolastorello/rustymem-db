@@ -2,6 +2,7 @@
 
 mod catalog;
 mod guarded;
+mod handover;
 mod memories;
 mod migrate;
 mod transfer;
@@ -10,11 +11,12 @@ use std::io::{IsTerminal, Read, Write};
 use std::process::ExitCode;
 
 use rustymem_application::{
-    AppError, ApprovalGrants, Approver, BackupFolder, Clock, CredentialRepository, DatabaseBackup,
-    HostKeyScanner, HttpClient, IntegrityGuard, ListInput, MemoryRepository, MemorySink,
-    MemorySource, MigrationArchive, ProgramRunner, SearchIndex, SecretGate, SecretReceiver,
-    SecretUseLog, SecretVault, SessionRepository, SettingsRepository, SignatureInspector,
-    SshConnector, TopicRepository, TranscriptReader, UnitOfWork,
+    AddressedEntries, AppError, ApprovalGrants, Approver, BackupFolder, Clock,
+    CredentialRepository, CredentialSecrets, DatabaseBackup, HostKeyScanner, HttpClient,
+    IntegrityGuard, ListInput, MemoryRepository, MemorySink, MemorySource, MigrationArchive,
+    ProgramRunner, SearchIndex, SecretGate, SecretReceiver, SecretUseLog, SecretVault,
+    SessionRepository, SettingsRepository, SignatureInspector, SshConnector, TopicRepository,
+    TranscriptReader, UnitOfWork,
 };
 use rustymem_domain::{BackupOwner, DomainError, Field, Reason};
 
@@ -23,6 +25,8 @@ use crate::mcp::McpPorts;
 use crate::{hooks, messages};
 
 const MAX_STDIN_BYTES: u64 = 1024 * 1024;
+/// The largest request body `rustymem http` reads from standard input.
+const MAX_BODY_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Every port the commands use, built by the binary.
 pub struct Services<'a> {
@@ -30,11 +34,12 @@ pub struct Services<'a> {
     pub topics: &'a dyn TopicRepository,
     pub search: &'a dyn SearchIndex,
     pub credentials: &'a dyn CredentialRepository,
-    pub secrets: &'a dyn SecretVault,
+    /// The credentials' secrets, in versioned entries of this database's namespace.
+    pub secrets: &'a dyn CredentialSecrets,
+    /// Entries addressed directly, for the receiving side of `cred handover`.
+    pub entries: &'a dyn AddressedEntries,
     /// A vault of its own for the `doctor` round trip, apart from the credentials' secrets.
     pub probe_secrets: &'a dyn SecretVault,
-    /// A vault of its own for the copies `cred handover` keeps until the new build has a secret.
-    pub hold_secrets: &'a dyn SecretVault,
     pub settings: &'a dyn SettingsRepository,
     pub sessions: &'a dyn SessionRepository,
     pub transcripts: &'a dyn TranscriptReader,
@@ -79,6 +84,8 @@ pub struct Environment {
     pub via_agent: bool,
     /// The folder of this database's daily backups inside the backup folder.
     pub backup_owner: BackupOwner,
+    /// This run is the receiving side of a handover from rustymem 0.8 (decision 0029).
+    pub old_handover: bool,
 }
 
 /// Runs a command, prints its output and returns the exit code; hooks always exit with 0.
@@ -214,9 +221,8 @@ fn execute(
         Command::Rm { name, purge } => memories::remove(services, name, *purge),
         Command::Restore { name } => memories::restore(services, name),
         Command::Topics { action } => catalog::topics(services, action.as_ref(), json),
-        Command::Cred { action } => {
-            catalog::credentials(services, action, json, environment.via_agent)
-        }
+        Command::Cred { action } => handover::old_sender(services, action, environment)
+            .unwrap_or_else(|| catalog::credentials(services, action, json, environment.via_agent)),
         Command::Config { action } => catalog::config(services, action.as_ref(), json),
         Command::Import(args) => transfer::import(services, args),
         Command::Export { dir } => transfer::export(services, dir),
@@ -305,19 +311,30 @@ pub(crate) fn text_or_stdin(value: &str) -> Result<String, AppError> {
     Ok(text)
 }
 
-/// What a command forwarded to `rustymem agent` reads from standard input, read here from the
-/// parsed command: a new secret without echo at a terminal, a body or paragraph given as `-`,
-/// host keys, a request body, or a hook's JSON. `None` when the command reads nothing.
-pub fn forwarded_input(cli: &Cli) -> Result<Option<String>, AppError> {
+/// What a forwarded command reads from standard input.
+#[derive(Debug, PartialEq, Eq)]
+enum ForwardedInput<'c> {
+    /// Nothing.
+    Nothing,
+    /// A new secret for this credential, without echo at a terminal.
+    Secret(&'c str),
+    /// Text of at most 1 MiB, as the command itself would read it.
+    Text,
+    /// A request body of at most 16 MiB, bytes as they are, as `rustymem http` reads it.
+    Body,
+}
+
+/// What the parsed command reads from standard input.
+fn forwarded_kind(cli: &Cli) -> ForwardedInput<'_> {
     let dash = |value: Option<&str>| value == Some("-");
-    let reads = match &cli.command {
+    let text = match &cli.command {
         Command::Cred {
             action: CredAction::Add(args),
-        } if args.secret_stdin => return secret_input(&args.name).map(Some),
-        Command::Hook { .. }
-        | Command::Http {
+        } if args.secret_stdin => return ForwardedInput::Secret(&args.name),
+        Command::Http {
             data_stdin: true, ..
-        }
+        } => return ForwardedInput::Body,
+        Command::Hook { .. }
         | Command::Cred {
             action: CredAction::Pin {
                 keys_stdin: true, ..
@@ -328,16 +345,43 @@ pub fn forwarded_input(cli: &Cli) -> Result<Option<String>, AppError> {
         Command::Append { text, .. } => text == "-",
         _ => false,
     };
-    if reads {
-        piped_input().map(Some)
+    if text {
+        ForwardedInput::Text
     } else {
-        Ok(None)
+        ForwardedInput::Nothing
+    }
+}
+
+/// What a command forwarded to `rustymem agent` reads from standard input, read here from the
+/// parsed command with the same limits and format the command has when run directly: a new
+/// secret without echo at a terminal, a body or paragraph given as `-`, host keys, a hook's
+/// JSON, or a request body as bytes. `None` when the command reads nothing.
+pub fn forwarded_input(cli: &Cli) -> Result<Option<Vec<u8>>, AppError> {
+    match forwarded_kind(cli) {
+        ForwardedInput::Nothing => Ok(None),
+        ForwardedInput::Secret(name) => secret_input(name).map(|text| Some(text.into_bytes())),
+        ForwardedInput::Text => piped_input().map(|text| Some(text.into_bytes())),
+        ForwardedInput::Body => guarded::body().map(Some),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_forwarded_request_body_is_read_as_bytes_with_the_http_limit() {
+        use clap::Parser;
+        let http = Cli::try_parse_from(["rustymem", "http", "api", "/x", "--data-stdin"]).unwrap();
+        assert_eq!(forwarded_kind(&http), ForwardedInput::Body);
+        let append = Cli::try_parse_from(["rustymem", "append", "note", "-"]).unwrap();
+        assert_eq!(forwarded_kind(&append), ForwardedInput::Text);
+        let binary = [0xff_u8, 0, 0xfe];
+        assert_eq!(
+            read_limited(&binary[..], MAX_BODY_BYTES, Field::HttpRequest).unwrap(),
+            binary
+        );
+    }
 
     #[test]
     fn input_over_the_limit_is_refused_instead_of_cut() {

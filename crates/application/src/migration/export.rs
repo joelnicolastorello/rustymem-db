@@ -7,7 +7,7 @@ use rustymem_domain::{CredentialName, Passphrase, SecretAction, SecretRequest, S
 use crate::credentials::SecretGate;
 use crate::error::AppError;
 use crate::ports::{
-    CredentialRepository, DatabaseBackup, MigrationArchive, SecretVault, UnitOfWork,
+    CredentialRepository, DatabaseBackup, MigrationArchive, SecretReader, UnitOfWork,
 };
 use crate::transaction::in_transaction;
 use crate::views::{ExportedMigration, MigrationPayload, MigrationSecret};
@@ -16,7 +16,7 @@ use crate::views::{ExportedMigration, MigrationPayload, MigrationSecret};
 #[derive(Clone, Copy)]
 pub struct MigrationExportPorts<'a> {
     pub credentials: &'a dyn CredentialRepository,
-    pub secrets: &'a dyn SecretVault,
+    pub secrets: &'a dyn SecretReader,
     pub database: &'a dyn DatabaseBackup,
     pub archive: &'a dyn MigrationArchive,
     pub work: &'a dyn UnitOfWork,
@@ -25,7 +25,7 @@ pub struct MigrationExportPorts<'a> {
 /// Writes a migration bundle.
 pub struct ExportMigration<'a> {
     credentials: &'a dyn CredentialRepository,
-    secrets: &'a dyn SecretVault,
+    secrets: &'a dyn SecretReader,
     database: &'a dyn DatabaseBackup,
     archive: &'a dyn MigrationArchive,
     gate: &'a SecretGate<'a>,

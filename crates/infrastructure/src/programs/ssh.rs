@@ -150,11 +150,14 @@ mod tests {
             host: Host::new("box.lan").unwrap(),
             port: Some(Port::new(2222).unwrap()),
             username: None,
-            host_keys: Some(HostKeys::parse("ssh-ed25519 AAAAC3Nz").unwrap()),
+            host_keys: Some(HostKeys::parse("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f").unwrap()),
         };
         let file = known_hosts(&target).unwrap().unwrap();
         let text = std::fs::read_to_string(file.path()).unwrap();
-        assert_eq!(text, "[box.lan]:2222 ssh-ed25519 AAAAC3Nz\n");
+        assert_eq!(
+            text,
+            "[box.lan]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f\n"
+        );
         let words = arguments(&target, Some(file.path()), &[OsString::from("ls")]);
         let text: Vec<String> = words
             .iter()

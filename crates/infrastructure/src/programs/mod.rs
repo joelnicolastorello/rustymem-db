@@ -3,6 +3,7 @@
 #[cfg(unix)]
 mod askpass;
 mod handover;
+pub use handover::is_old_handover_scratch;
 mod http;
 mod keyscan;
 mod mask;

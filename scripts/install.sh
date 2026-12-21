@@ -1,14 +1,34 @@
 #!/bin/sh
 # Installs the rustymem binary on macOS and Linux from the latest GitHub release.
+#
+# Usage: sh install.sh      (RUSTYMEM_INSTALL_DIR sets where to install; default ~/.local/bin)
+# On macOS each keychain secret trusts only the binary that stored it (decision 0024), so the
+# secrets move to the new build before it replaces the installed one. Private files live in
+# ~/.local/state/rustymem-db (XDG_STATE_HOME, mode 700): receiver-rustymem (the exact build that
+# receives the secrets, kept before any secret moves), install.pending (phase kept, moving,
+# moved or installed, the hashes of the installed binary and the receiver, the install path),
+# db-before-install-HASH.db (database copy made before the first move) and previous-rustymem.
+# Running again resumes from the recorded phase with the kept receiver and skips the download;
+# a missing or changed receiver stops it and names the record. Phases: move the secrets with
+# the rekey script (nothing is replaced unless all moved); install the receiver in one rename
+# and check its hash; run `cred handover --in-place` on every system when the build has it (it
+# moves what a 0.8 build left in the shared keychain service); remove record and receiver.
 set -eu
 
 REPO="joelnicolastorello/rustymem-db"
 BASE_URL="https://github.com/${REPO}/releases/latest/download"
 INSTALL_DIR="${RUSTYMEM_INSTALL_DIR:-$HOME/.local/bin}"
 BIN="rustymem"
+DEST="${INSTALL_DIR}/${BIN}"
 TMP_DIR=""
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/rustymem-db"
 PREVIOUS="${STATE_DIR}/previous-rustymem"
+RECEIVER="${STATE_DIR}/receiver-rustymem"
+PENDING="${STATE_DIR}/install.pending"
+REKEY="${STATE_DIR}/rekey-keychain-macos.sh"
+PHASE=""
+SOURCE_HASH=""
+RECEIVER_HASH=""
 
 # Prints one plain line to standard output.
 say() {
@@ -69,38 +89,172 @@ sha256_of() {
   fi
 }
 
-# On macOS, keeps a copy of the binary about to be replaced, which owns the keychain secrets.
-keep_previous() {
-  [ "$(uname -s)" = Darwin ] && [ -x "$1" ] || return 0
-  for unfinished in "$STATE_DIR"/rekey-*.done; do
-    [ -e "$unfinished" ] || continue
-    warn "Error: an earlier move of keychain secrets did not finish; not installing."
-    warn "Finish it first: sh rekey-keychain-macos.sh ${PREVIOUS} $1"
-    return 1
-  done
-  mkdir -p "$STATE_DIR" && chmod 700 "$STATE_DIR" && cp -p "$1" "$PREVIOUS"
+# Prints the value of a key of the install record.
+record_get() {
+  sed -n "s/^$1=//p" "$PENDING" | head -n 1
 }
 
-# On macOS, moves the keychain secrets from the installed binary ($1) to the new one ($2)
-# before the rename: only the old binary, still in its place, may delete its keychain items
-# (decision 0024). Fails when a secret could not be moved, so nothing is replaced.
+# Writes the install record with a new phase, in one rename.
+set_phase() {
+  record=$(mktemp "${STATE_DIR}/install.pending.XXXXXX") || return 1
+  printf 'phase=%s\nsource=%s\nreceiver=%s\ndest=%s\n' "$1" "$SOURCE_HASH" "$RECEIVER_HASH" "$DEST" >"$record" &&
+    mv -f "$record" "$PENDING" || {
+    rm -f "$record"
+    return 1
+  }
+  PHASE=$1
+}
+
+# Prints where the copy of the database lives.
+backup_path() {
+  printf '%s/db-before-install-%s.db' "$STATE_DIR" "$(printf '%s' "$RECEIVER_HASH" | cut -c 1-12)"
+}
+
+# On macOS, keeps the exact receiver of the secrets and records the install before anything moves.
+keep_receiver() {
+  new_binary=$1
+  umask 077
+  mkdir -p "$STATE_DIR" && chmod 700 "$STATE_DIR" || return 1
+  rm -f "$RECEIVER"
+  cp -p "$new_binary" "$RECEIVER" || return 1
+  RECEIVER_HASH=$(sha256_of "$RECEIVER") || return 1
+  if [ "$RECEIVER_HASH" != "$(sha256_of "$new_binary")" ]; then
+    warn "Error: the kept copy at ${RECEIVER} differs from the download; not installing."
+    return 1
+  fi
+  # The rekey script of this release, or none when it has none.
+  if [ -f "${TMP_DIR}/extract/rekey-keychain-macos.sh" ]; then
+    cp "${TMP_DIR}/extract/rekey-keychain-macos.sh" "$REKEY" || return 1
+  else
+    rm -f "$REKEY"
+  fi
+  if [ -x "$DEST" ]; then
+    SOURCE_HASH=$(sha256_of "$DEST") || return 1
+    set_phase kept
+  else
+    SOURCE_HASH=none
+    set_phase moved
+  fi
+}
+
+# On macOS, takes up an unfinished install from its record; returns 1 when there is none and 2
+# when the record cannot be trusted.
+resume_pending() {
+  [ -f "$PENDING" ] || return 1
+  PHASE=$(record_get phase)
+  SOURCE_HASH=$(record_get source)
+  RECEIVER_HASH=$(record_get receiver)
+  record_dest=$(record_get dest)
+  if [ "$record_dest" != "$DEST" ]; then
+    warn "Error: the record ${PENDING} belongs to an install at ${record_dest}, not ${DEST}; finish that one or remove the record."
+    return 2
+  fi
+  if [ -z "$RECEIVER_HASH" ] || [ ! -f "$RECEIVER" ] || [ "$(sha256_of "$RECEIVER")" != "$RECEIVER_HASH" ]; then
+    warn "Error: the receiver kept at ${RECEIVER} is missing or changed; see the record ${PENDING}."
+    return 2
+  fi
+  case $PHASE in
+    kept | moving)
+      if [ "$SOURCE_HASH" != none ] && { [ ! -x "$DEST" ] || [ "$(sha256_of "$DEST")" != "$SOURCE_HASH" ]; }; then
+        warn "Error: the installed binary at ${DEST} is not the one in the record ${PENDING}."
+        return 2
+      fi
+      ;;
+    moved | installed) ;;
+    *)
+      warn "Error: the record ${PENDING} has an unknown phase."
+      return 2
+      ;;
+  esac
+  say "Resuming an unfinished install of the build kept at ${RECEIVER}."
+}
+
+# Copies the database before the first secret moves; a failure stops before anything moves.
+backup_database() {
+  backup=$(backup_path)
+  if [ ! -e "$backup" ]; then
+    if ! "$DEST" backup "$backup"; then
+      rm -f "$backup"
+      warn "Error: could not copy the database; nothing was moved."
+      return 1
+    fi
+  fi
+  say "Copy of the database: ${backup}"
+}
+
+# Moves the keychain secrets from the installed binary to the receiver before the rename: only
+# the old binary, still in its place, may delete its keychain items (decision 0024).
 move_secrets() {
-  [ "$(uname -s)" = Darwin ] && [ -x "$1" ] || return 0
-  script="${TMP_DIR}/extract/rekey-keychain-macos.sh"
-  if [ ! -f "$script" ]; then
+  if [ ! -f "$REKEY" ]; then
     warn "This release has no rekey script; if secrets ask for a password, see the README."
     return 0
   fi
-  cp "$script" "${STATE_DIR}/rekey-keychain-macos.sh"
   say "Moving keychain secrets to the new binary."
-  if ! sh "$script" "$1" "$2"; then
-    warn "Error: not every secret was moved; the installed binary was kept and still has them."
-    return 1
+  status=0
+  sh "$REKEY" "$DEST" "$RECEIVER" || status=$?
+  case $status in
+    0) return 0 ;;
+    7) warn "Error: some secrets are left; the installed binary was kept. Run the installer again to resume." ;;
+    6) warn "Error: the move was refused (approval denied or seal check failed); nothing more was replaced. Run the installer again." ;;
+    *) warn "Error: moving the secrets failed (exit code ${status}); the installed binary was kept." ;;
+  esac
+  return 1
+}
+
+# Keeps the installed binary, then replaces it with the receiver in one rename and checks it.
+place_binary() {
+  mkdir -p "$INSTALL_DIR" || return 1
+  if [ -x "$DEST" ] && [ "$(sha256_of "$DEST")" != "$RECEIVER_HASH" ]; then
+    cp -p "$DEST" "$PREVIOUS" || return 1
+  fi
+  install -m 755 "$RECEIVER" "${DEST}.new" && mv -f "${DEST}.new" "$DEST" || return 1
+  [ "$(sha256_of "$DEST")" = "$RECEIVER_HASH" ]
+}
+
+# On macOS, runs the phases of the install from the recorded one.
+run_phases() {
+  if [ "$PHASE" = kept ] || [ "$PHASE" = moving ]; then
+    backup_database || return 1
+    set_phase moving || return 1
+    move_secrets || return 1
+    set_phase moved || return 1
+  fi
+  if [ "$PHASE" = moved ]; then
+    if ! place_binary; then
+      warn "Error: could not install the kept build at ${DEST}; run the installer again to finish."
+      return 1
+    fi
+    set_phase installed || return 1
   fi
 }
 
-# Installs the release binary; returns 1 when no release is available and 2 when it is broken or tampered.
-install_release() {
+# Moves what a 0.8 build left in the shared keychain service into the database's own entries.
+in_place_handover() {
+  "$INSTALLED_PATH" cred handover --help 2>&1 | grep -q -- --in-place || return 0
+  status=0
+  report=$("$INSTALLED_PATH" cred handover --in-place 2>&1) || status=$?
+  case $status in
+    0) say "Secrets are in the database's own keychain entries." ;;
+    7)
+      warn "Some secrets are still in the shared service:"
+      printf '%s\n' "$report" | grep '^pending ' >&2 || true
+      warn "Run again later: rustymem cred handover --in-place"
+      ;;
+    *) warn "The in-place handover failed (exit code ${status}); run later: rustymem cred handover --in-place" ;;
+  esac
+}
+
+# On macOS, removes the record and the receiver and says where the database copy is.
+finish_install() {
+  backup=$(backup_path)
+  rm -f "$PENDING" "$RECEIVER"
+  if [ -f "$backup" ]; then
+    say "The database copy from before the install is at ${backup}."
+  fi
+}
+
+# Downloads, verifies and extracts the release; returns 1 when no release is available and 2 when it is broken or tampered.
+fetch_release() {
   target=$(detect_target) || {
     warn "Unsupported operating system or architecture: $(uname -s) $(uname -m)."
     return 1
@@ -140,21 +294,53 @@ install_release() {
     warn "Error: the archive does not contain the ${BIN} binary. The release is broken; not installing."
     return 2
   fi
-  mkdir -p "$INSTALL_DIR"
-  keep_previous "${INSTALL_DIR}/${BIN}" || return 2
-  move_secrets "${INSTALL_DIR}/${BIN}" "${TMP_DIR}/extract/${BIN}" || return 2
-  # Replaces the binary with one rename: macOS checks the file that stored each keychain secret.
-  install -m 755 "${TMP_DIR}/extract/${BIN}" "${INSTALL_DIR}/${BIN}.new" &&
-    mv -f "${INSTALL_DIR}/${BIN}.new" "${INSTALL_DIR}/${BIN}" || {
+}
+
+# Replaces the binary with one rename (Linux): macOS goes through the phases instead.
+# Installs the release binary in one rename, where no keychain ties secrets to it.
+install_plain() {
+  install -m 755 "${TMP_DIR}/extract/${BIN}" "${DEST}.new" &&
+    mv -f "${DEST}.new" "$DEST" || {
     warn "Error: could not write to ${INSTALL_DIR}."
-    return 2
+    return 1
   }
-  INSTALLED_PATH="${INSTALL_DIR}/${BIN}"
+}
+
+# Installs the release binary; returns 1 when no release is available and 2 when it is broken or tampered.
+install_release() {
+  mac=0
+  [ "$(uname -s)" = Darwin ] && mac=1
+  resumed=0
+  if [ "$mac" -eq 1 ]; then
+    status=0
+    resume_pending || status=$?
+    [ "$status" -ne 2 ] || return 2
+    [ "$status" -ne 0 ] || resumed=1
+  fi
+  if [ "$resumed" -eq 0 ]; then
+    status=0
+    fetch_release || status=$?
+    [ "$status" -eq 0 ] || return "$status"
+    mkdir -p "$INSTALL_DIR" || return 2
+    if [ "$mac" -eq 1 ]; then
+      keep_receiver "${TMP_DIR}/extract/${BIN}" || return 2
+    fi
+  fi
+  if [ "$mac" -eq 1 ]; then
+    run_phases || return 2
+  else
+    install_plain || return 2
+  fi
+  INSTALLED_PATH="$DEST"
   # A running agent keeps the old code until it restarts (scripts/agent-service.sh).
   if [ -f "$HOME/Library/LaunchAgents/io.github.rustymem.agent.plist" ]; then
     launchctl kickstart -k "gui/$(id -u)/io.github.rustymem.agent" 2>/dev/null || true
   elif command -v systemctl >/dev/null 2>&1 && systemctl --user is-enabled rustymem-agent.service >/dev/null 2>&1; then
     systemctl --user restart rustymem-agent.service 2>/dev/null || true
+  fi
+  in_place_handover
+  if [ "$mac" -eq 1 ]; then
+    finish_install
   fi
 }
 

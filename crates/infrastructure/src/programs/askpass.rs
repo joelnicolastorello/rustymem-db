@@ -15,6 +15,8 @@ use rustymem_domain::SecretValue;
 use tempfile::TempDir;
 use zeroize::Zeroizing;
 
+use crate::private_files::private_temp_dir;
+
 /// The socket the askpass copy connects to.
 pub const ASKPASS_SOCKET_VARIABLE: &str = "RUSTYMEM_ASKPASS_SOCKET";
 /// The one-time token the askpass copy sends first.
@@ -39,10 +41,7 @@ impl AskpassChannel {
             program: "ssh".to_owned(),
             detail: error.to_string(),
         };
-        let folder = tempfile::Builder::new()
-            .prefix("rustymem-askpass-")
-            .tempdir()
-            .map_err(failed)?;
+        let folder = private_temp_dir("rustymem-askpass-", None).map_err(failed)?;
         let listener = UnixListener::bind(socket_in(folder.path())).map_err(failed)?;
         let token = new_token()?;
         let expected = token.clone();

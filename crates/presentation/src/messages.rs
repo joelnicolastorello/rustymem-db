@@ -3,13 +3,16 @@
 use rustymem_application::{AppError, BinarySignature, Entity, KeychainProbe, ProbeStep};
 use rustymem_domain::{DomainError, Field, Reason};
 
+mod connectors;
 mod done;
 mod index;
 pub(crate) mod mcp;
 mod migration;
 mod sealing;
 mod secrets;
+pub(crate) mod vault;
 
+pub(crate) use connectors::{HEADER_REPEATED, backup_invalid};
 pub(crate) use done::{Done, saved};
 pub(crate) use index::{
     INDEX_ELLIPSIS, INDEX_FOOTER, INDEX_PINNED, INDEX_TOPICS, STORED_TEXT_NOTE, index_header,
@@ -36,8 +39,7 @@ pub(crate) const NO_MATCHES: &str = "No matches. Try other words or `rustymem to
 pub(crate) const NOTHING_LISTED: &str = "Nothing to list.";
 pub(crate) const SECRET_STORED: &str =
     "in keychain (cred exec passes it to a program; --reveal prints it)";
-pub(crate) const BINDING_BOUND: &str =
-    "bound to this host (only rustymem ssh uses the secret; cred bind NAME off frees it)";
+pub(crate) const BINDING_BOUND: &str = "bound to this host (only rustymem ssh and rustymem http use the secret; cred bind NAME off frees it)";
 pub(crate) const BINDING_OPEN: &str = "open (cred bind NAME on keeps the secret to this host)";
 pub(crate) const SECRET_ABSENT: &str = "none";
 const KEYCHAIN_OK: &str = "keychain: ok (store, read and delete)";
@@ -206,7 +208,9 @@ pub(crate) fn error(error: &AppError) -> String {
         AppError::NotApproved(refusal) => not_approved(*refusal).to_owned(),
         AppError::SecretsMissing { names } => secrets_missing(names),
         AppError::Conflict => CONFLICT.to_owned(),
+        AppError::BackupInvalid { name } => backup_invalid(name),
         AppError::HandoverIncomplete { moved, left } => handover_incomplete(*moved, left),
+        AppError::ForeignCopy => vault::FOREIGN_COPY.to_owned(),
     }
 }
 
@@ -241,6 +245,8 @@ pub(crate) fn exit_code(error: &AppError) -> u8 {
         | AppError::Conflict
         | AppError::Storage { .. }
         | AppError::Files { .. }
+        | AppError::BackupInvalid { .. }
+        | AppError::ForeignCopy
         | AppError::Program { .. } => 1,
     }
 }
@@ -329,6 +335,9 @@ fn reason(field: Field, reason: Reason) -> String {
     match reason {
         Reason::Empty => "it is empty".to_owned(),
         Reason::TooLong { max } => format!("longer than {max} {unit}"),
+        Reason::TooMany { max } if field == Field::MemoryName => {
+            format!("more than {max} names at once")
+        }
         Reason::TooMany { max } => format!("more than {max} words"),
         Reason::BadCharacter if is_name => {
             "use lowercase letters, digits, '-', '_' and '.', starting with a letter or digit"
@@ -343,6 +352,7 @@ fn reason(field: Field, reason: Reason) -> String {
         Reason::NotAbsolute => "it must be an absolute folder path, or off".to_owned(),
         Reason::Unknown => "unknown value".to_owned(),
         Reason::Mismatch => "the two entries differ".to_owned(),
+        Reason::Duplicate if field == Field::HttpRequest => HEADER_REPEATED.to_owned(),
         Reason::Duplicate => "another file of the same import has this name".to_owned(),
     }
 }

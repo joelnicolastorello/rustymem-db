@@ -24,8 +24,8 @@ pub enum CredAction {
     },
     /// Delete a credential and its secret.
     Rm { name: String },
-    /// Bind a credential to its host (`on`): only `rustymem ssh` uses its secret, and its host,
-    /// port, user and kind stay as stored. `off` lets `cred exec` use it again, after the owner
+    /// Bind a credential to its host (`on`): only `rustymem ssh` and `rustymem http` use its
+    /// secret, each against the stored host, and its host, port, user and kind stay as stored. `off` lets `cred exec` use it again, after the owner
     /// approves.
     Bind {
         name: String,
@@ -35,17 +35,46 @@ pub enum CredAction {
     /// Give every stored secret to a new build of rustymem installed at BINARY, which keeps them
     /// as its own; always asks the owner. On macOS the keychain then trusts that exact binary
     /// and no other build, even one signed with the same identity. The install scripts run it.
+    /// A run cut short is resumed by the next one; exits 7 naming what is left.
+    #[command(
+        after_help = "With --in-place, this build moves the secrets that rustymem 0.8 and \
+older kept in the keychain service every database shared into versioned entries of this \
+database's own; the shared entry goes only after the new one is in use. With --shared, the older \
+build at BINARY keeps them in that shared service again: the way back to 0.8, together with the \
+copy of the database taken before the upgrade."
+    )]
     Handover {
-        /// The new rustymem binary.
-        #[arg(long)]
-        to: PathBuf,
+        /// The new rustymem binary (or, with --shared, the older one).
+        #[arg(long, required_unless_present = "in_place")]
+        to: Option<PathBuf>,
+        /// Move the secrets still in the shared service of rustymem 0.8 into this database's
+        /// own entries, with this build; asks nobody.
+        #[arg(long, conflicts_with_all = ["to", "shared", "names"])]
+        in_place: bool,
+        /// Give the secrets to an older build in the shared service of rustymem 0.8.
+        #[arg(long, requires = "to")]
+        shared: bool,
         /// Only these credentials (by default every one with a stored secret).
         names: Vec<String>,
     },
     /// The receiving side of `cred handover`: keeps the secret read from standard input exactly
-    /// as given and confirms it on standard output. Run by an older build, not by hand.
+    /// as given in the entry the sender reserved and confirms it on standard output. Run by
+    /// another build, not by hand.
     #[command(hide = true)]
-    Receive { name: String },
+    Receive {
+        name: String,
+        /// The sender database's keychain namespace (without it: the shared service of 0.8).
+        #[arg(long, requires = "version")]
+        namespace: Option<String>,
+        /// The version the sender reserved.
+        #[arg(long, requires = "namespace")]
+        version: Option<u64>,
+    },
+    /// Record this database file as where its keychain entries live, after moving the file.
+    /// A copy of a database (a backup opened elsewhere) reads secrets but never changes one;
+    /// never claim a copy kept beside its original, which still uses the same entries (copy a
+    /// database with `migrate export` and `migrate import` instead).
+    Claim,
     /// Show the newest requests for secrets: when, what asked, for which credential and
     /// command, and whether the secret was handed out. Never shows a secret.
     Log {
@@ -118,7 +147,7 @@ pub struct CredArgs {
     /// the system keychain only.
     #[arg(long)]
     pub secret_stdin: bool,
-    /// Bind the secret to the host: only `rustymem ssh` may use it (see `cred bind`).
+    /// Bind the secret to the host: only `rustymem ssh` and `rustymem http` may use it (see `cred bind`).
     #[arg(long)]
     pub bound: bool,
 }

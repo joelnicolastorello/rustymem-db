@@ -7,11 +7,12 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use rustymem_application::{AppError, SecretVault};
+use rustymem_application::{AppError, CredentialSecrets, SecretVault};
 use rustymem_infrastructure::{
     ApprovalChannels, ApprovalWording, BackupFiles, BundleFiles, ChildPrograms, CodesignInspector,
-    JsonlTranscripts, KeyringVault, MarkdownFiles, SEAL_SERVICE, SealKeeper, SqliteStore,
-    SystemApprover, SystemClock, default_database_path,
+    EntryStore, JsonlTranscripts, KeyringVault, MarkdownFiles, ReceivingEntries, SEAL_SERVICE,
+    SHARED_SERVICE, SealKeeper, SqliteStore, SystemApprover, SystemClock, VersionedVault,
+    default_database_path, is_old_handover_scratch,
 };
 use rustymem_presentation::{
     APPROVAL_ALLOW, APPROVAL_DENY, APPROVAL_TERMINAL_HINT, APPROVAL_TITLE, APPROVAL_YES,
@@ -19,11 +20,8 @@ use rustymem_presentation::{
     TEST_VAULT_WITH_AGENT, approval_question, fail_startup, owner_reason, parse, run,
 };
 
-const KEYCHAIN_SERVICE: &str = "rustymem-db";
 /// The keychain service of the `doctor` round trip; it never holds a credential's secret.
 const PROBE_SERVICE: &str = "rustymem-db-doctor";
-/// The keychain service of the copies `cred handover` keeps until the new build has a secret.
-const HOLD_SERVICE: &str = "rustymem-db-handover";
 /// A folder that stands in for the keychain, so tests never reach it; only development builds
 /// use it, and a release build given it refuses to start.
 const TEST_VAULT_VARIABLE: &str = "RUSTYMEM_TEST_VAULT";
@@ -114,6 +112,7 @@ fn run_here(cli: &Cli, keeping: &Keeping) -> ExitCode {
             },
         );
     };
+    let existed = path.exists();
     let opened = SqliteStore::open(&path).and_then(|store| Ok((store.schema_version()?, store)));
     let (schema, store) = match opened {
         Ok(opened) => opened,
@@ -123,30 +122,63 @@ fn run_here(cli: &Cli, keeping: &Keeping) -> ExitCode {
         Ok(keeper) => keeper,
         Err(error) => return fail_startup(cli, &error),
     };
-    run_with(cli, &store, &keeper, keeping, &environment(&path, schema))
+    let maker = |service: &str| entries(keeping, service);
+    let opened = VersionedVault::open(
+        &store,
+        &path,
+        &maker,
+        entries(keeping, SHARED_SERVICE),
+        &SystemClock,
+    );
+    let secrets = match opened {
+        Ok(secrets) => secrets,
+        Err(error) => return fail_startup(cli, &error),
+    };
+    // Old entries left by a cut go now; a locked keychain only leaves them for the next run.
+    secrets.settle().ok();
+    let receiving = ReceivingEntries::new(&maker, entries(keeping, SHARED_SERVICE));
+    let stores = Stores {
+        store: &store,
+        keeper: &keeper,
+        secrets: &secrets,
+        receiving: &receiving,
+    };
+    let mut environment = environment(&path, schema);
+    environment.old_handover = is_old_handover_scratch(&path, existed) && !agent::is_caller();
+    run_with(cli, &stores, keeping, &environment)
+}
+
+/// What an open database gives the commands.
+struct Stores<'s> {
+    store: &'s SqliteStore,
+    keeper: &'s SealKeeper<'s>,
+    secrets: &'s VersionedVault<'s>,
+    receiving: &'s ReceivingEntries<'s>,
 }
 
 // Builds the other adapters around the open database and runs the command.
 fn run_with(
     cli: &Cli,
-    store: &SqliteStore,
-    keeper: &SealKeeper<'_>,
+    stores: &Stores<'_>,
     keeping: &Keeping,
     environment: &Environment,
 ) -> ExitCode {
-    let secrets = vault(keeping, KEYCHAIN_SERVICE);
+    let (store, keeper) = (stores.store, stores.keeper);
     let probe = vault(keeping, PROBE_SERVICE);
-    let hold = vault(keeping, HOLD_SERVICE);
-    let transcripts = JsonlTranscripts::new();
+    let transcripts = if agent::is_caller() {
+        JsonlTranscripts::in_assistant_folders()
+    } else {
+        JsonlTranscripts::new()
+    };
     let approver = approver();
     let services = Services {
         memories: store,
         topics: store,
         search: store,
         credentials: keeper,
-        secrets: secrets.as_ref(),
+        secrets: stores.secrets,
+        entries: stores.receiving,
         probe_secrets: probe.as_ref(),
-        hold_secrets: hold.as_ref(),
         settings: keeper,
         sessions: store,
         transcripts: &transcripts,
@@ -183,6 +215,18 @@ fn vault(keeping: &Keeping, service: &str) -> Box<dyn SecretVault> {
     }
 }
 
+// The entries of one service by account, in the chosen store.
+fn entries(keeping: &Keeping, service: &str) -> Box<dyn EntryStore> {
+    match keeping {
+        #[cfg(debug_assertions)]
+        Keeping::Folder(dir) => Box::new(rustymem_infrastructure::FolderVault::new(
+            dir.clone(),
+            service,
+        )),
+        Keeping::System => Box::new(KeyringVault::new(service)),
+    }
+}
+
 // Facts about this installation, for `doctor` and error texts.
 fn environment(path: &std::path::Path, schema: u32) -> Environment {
     let full = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -193,6 +237,7 @@ fn environment(path: &std::path::Path, schema: u32) -> Environment {
         version: env!("CARGO_PKG_VERSION"),
         codex_sandbox: std::env::var_os("CODEX_SANDBOX").is_some(),
         via_agent: agent::is_caller(),
+        old_handover: false,
     }
 }
 

@@ -20,10 +20,18 @@ use serde_json::{Value, json};
 
 use super::{McpPorts, serve};
 
+mod guards;
+
 /// One in-memory world behind every port; its search returns every memory and a credential.
 #[derive(Default)]
 struct World {
     memories: RefCell<Vec<Memory>>,
+    /// The `mcp` setting is off.
+    off: std::cell::Cell<bool>,
+    /// Another process turns `mcp` off after this many settings reads.
+    off_after: std::cell::Cell<Option<u32>>,
+    /// Memories whose read count went up.
+    counted: std::cell::Cell<usize>,
 }
 
 impl MemoryRepository for World {
@@ -61,6 +69,7 @@ impl MemoryRepository for World {
             .collect())
     }
     fn record_reads(&self, names: &[MemoryName], _: Timestamp) -> Result<usize, AppError> {
+        self.counted.set(self.counted.get() + names.len());
         Ok(names.len())
     }
     fn longer_than(&self, _: usize) -> Result<Vec<(MemoryName, usize)>, AppError> {
@@ -124,7 +133,16 @@ impl SearchIndex for World {
 
 impl SettingsRepository for World {
     fn load(&self) -> Result<Settings, AppError> {
-        Ok(Settings::default())
+        if let Some(left) = self.off_after.get() {
+            if left == 0 {
+                self.off.set(true);
+            }
+            self.off_after.set(left.checked_sub(1));
+        }
+        Ok(Settings {
+            mcp: !self.off.get(),
+            ..Settings::default()
+        })
     }
     fn store(&self, _: SettingKey, _: &Settings) -> Result<(), AppError> {
         Ok(())
@@ -157,6 +175,11 @@ fn summary(memory: &Memory) -> MemorySummary {
 
 // Sends request lines through the server loop and returns the reply lines.
 fn exchange(world: &World, lines: &[&str]) -> Vec<Value> {
+    exchange_bytes(world, format!("{}\n", lines.join("\n")).into_bytes())
+}
+
+// Sends raw input through the server loop and returns the reply lines.
+fn exchange_bytes(world: &World, bytes: Vec<u8>) -> Vec<Value> {
     let ports = McpPorts {
         memories: world,
         topics: world,
@@ -166,8 +189,8 @@ fn exchange(world: &World, lines: &[&str]) -> Vec<Value> {
         clock: world,
     };
     let mut output = Vec::new();
-    let input = Cursor::new(format!("{}\n", lines.join("\n")));
-    serve(&ports, input, &mut output).unwrap();
+    let input = Cursor::new(bytes);
+    serve(&ports, input, &mut output).ok();
     String::from_utf8(output)
         .unwrap()
         .lines()
@@ -311,4 +334,43 @@ fn the_index_resource_lists_and_reads() {
     assert!(!index.contains("bank logins"), "{index}");
     assert!(!index.contains(" cred]"), "{index}");
     assert!(index.contains("0 topics"), "{index}");
+}
+
+#[test]
+fn turning_mcp_off_ends_a_session_that_was_already_open() {
+    let world = World::default();
+    let add = call(
+        "add",
+        &json!({"name": "box-notes", "topic": "infra", "description": "notes", "body": "first"}),
+    );
+    let append = call("append", &json!({"name": "box-notes", "text": "second"}));
+    // Reads: the start, the add request, its transaction, the append request.
+    world.off_after.set(Some(3));
+    let replies = exchange(&world, &[&add.to_string(), &append.to_string()]);
+    assert_eq!(replies.len(), 1, "the session ended before the append");
+    assert_eq!(world.memories.borrow()[0].body.as_str(), "first");
+}
+
+#[test]
+fn a_write_checks_the_setting_inside_its_transaction() {
+    let world = World::default();
+    let add = call(
+        "add",
+        &json!({"name": "box-notes", "topic": "infra", "description": "notes", "body": "first"}),
+    );
+    // Off between the request check and the write.
+    world.off_after.set(Some(2));
+    let reply = exchange(&world, &[&add.to_string()]).remove(0);
+    assert_eq!(reply["result"]["isError"], true);
+    assert!(text_of(&reply).contains("off"), "{reply}");
+    assert!(world.memories.borrow().is_empty());
+}
+
+#[test]
+fn show_reads_a_bounded_number_of_names() {
+    let world = World::default();
+    let names: Vec<String> = (0..21).map(|index| format!("m{index}")).collect();
+    let reply = ask(&world, &call("show", &json!({"names": names})));
+    assert_eq!(reply["result"]["isError"], true);
+    assert!(text_of(&reply).contains("more than 20 names"), "{reply}");
 }

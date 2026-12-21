@@ -13,6 +13,8 @@ use rustymem_domain::Passphrase;
 use seal::SealError;
 
 const MAX_BUNDLE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Why a bundle over the limit is not written.
+const TOO_LARGE: &str = "the bundle would be larger than 2 GiB, which `migrate import` refuses";
 
 /// Reads and writes bundle files.
 pub struct BundleFiles;
@@ -26,7 +28,14 @@ impl MigrationArchive for BundleFiles {
         passphrase: &Passphrase,
     ) -> Result<u64, AppError> {
         let plain = payload::encode(payload)?;
+        // A bundle the reader would refuse is never written: checked before sealing and after.
+        if !within_limit(plain.len(), MAX_BUNDLE_BYTES) {
+            return Err(files(file, TOO_LARGE));
+        }
         let sealed = seal::seal(&plain, passphrase.expose().as_bytes()).map_err(seal_failure)?;
+        if !within_limit(sealed.len(), MAX_BUNDLE_BYTES) {
+            return Err(files(file, TOO_LARGE));
+        }
         write_new(file, &sealed)?;
         u64::try_from(sealed.len()).map_err(|_| files(file, "the bundle is too large"))
     }
@@ -37,6 +46,11 @@ impl MigrationArchive for BundleFiles {
         let plain = seal::open(&sealed, passphrase.expose().as_bytes()).map_err(seal_failure)?;
         payload::decode(&plain)
     }
+}
+
+/// Whether `len` bytes stay within `max`, the size the reader accepts.
+fn within_limit(len: usize, max: u64) -> bool {
+    u64::try_from(len).is_ok_and(|len| len <= max)
 }
 
 /// Creates the file (never over an existing one), private to the user, writes it all and syncs;
@@ -121,6 +135,20 @@ mod tests {
     use rustymem_domain::{CredentialName, SecretValue};
 
     use super::*;
+
+    #[test]
+    fn the_writer_and_the_reader_share_one_size_limit() {
+        assert!(within_limit(10, 10));
+        assert!(!within_limit(11, 10));
+        assert!(within_limit(
+            usize::try_from(MAX_BUNDLE_BYTES).unwrap(),
+            MAX_BUNDLE_BYTES
+        ));
+        assert!(!within_limit(
+            usize::try_from(MAX_BUNDLE_BYTES + 1).unwrap(),
+            MAX_BUNDLE_BYTES
+        ));
+    }
 
     fn payload() -> MigrationPayload {
         let mut database = b"SQLite format 3\0".to_vec();

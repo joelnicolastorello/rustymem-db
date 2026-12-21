@@ -1,6 +1,8 @@
 //! Use case: change one setting.
 
-use rustymem_domain::{RevealConfirm, SecretAction, SecretRequest, SettingKey, Settings};
+use rustymem_domain::{
+    CommandLine, RevealConfirm, SecretAction, SecretRequest, SettingKey, Settings,
+};
 
 use crate::credentials::SecretGate;
 use crate::error::AppError;
@@ -37,10 +39,18 @@ impl<'a> ChangeSetting<'a> {
         let current = self.settings.load()?;
         let changed = current.with(key, value)?;
         if let Some(action) = weakening(&current, &changed) {
+            // The window question says both values; the others are one switch each.
+            let command = (action == SecretAction::WidenWindow).then(|| {
+                CommandLine::from_text(&format!(
+                    "{} to {} minutes",
+                    current.approval_window.minutes(),
+                    changed.approval_window.minutes()
+                ))
+            });
             self.gate.admit(SecretRequest {
                 action,
                 credential: None,
-                command: None,
+                command,
             })?;
         }
         in_transaction(self.work, || {
@@ -120,5 +130,8 @@ mod tests {
         assert!(matches!(raced, Err(AppError::Conflict)));
         assert!(!world.settings.borrow().exec);
         assert_eq!(world.settings.borrow().approval_window.minutes(), 0);
+        // The question said both windows.
+        let asked = world.log.borrow()[0].request.command.clone().unwrap();
+        assert_eq!(asked.as_str(), "0 to 5 minutes");
     }
 }

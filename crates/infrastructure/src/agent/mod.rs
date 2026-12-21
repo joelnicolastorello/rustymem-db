@@ -3,8 +3,10 @@
 //! sandbox, runs the allowed ones as a child of its own binary and streams the output back.
 
 mod client;
+mod folder;
 mod protocol;
 mod server;
+mod watch;
 
 pub use client::forward_to_agent;
 pub use server::AgentServer;

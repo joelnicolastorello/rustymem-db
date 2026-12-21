@@ -8,6 +8,7 @@ use rustymem_domain::CredentialName;
 
 use super::restore::Staged;
 use super::{SqliteStore, create_private_dir, restrict_file, storage};
+use crate::private_files::{create_private_file, private_temp_dir};
 
 impl DatabaseBackup for SqliteStore {
     // Writes a compact copy into a private, unique folder next to the final name, then publishes
@@ -19,11 +20,12 @@ impl DatabaseBackup for SqliteStore {
         }
         let parent = file.parent().unwrap_or_else(|| Path::new("."));
         create_private_dir(parent)?;
-        let staging = tempfile::Builder::new()
-            .prefix(".rustymem-copy.")
-            .tempdir_in(parent)
-            .map_err(|error| files(&error))?;
+        let staging =
+            private_temp_dir(".rustymem-copy.", Some(parent)).map_err(|error| files(&error))?;
         let partial = staging.path().join("copy.db");
+        // SQLite fills an empty file it finds and keeps its mode, so the copy is never readable
+        // by others, not even while it is written.
+        drop(create_private_file(&partial).map_err(|error| files(&error))?);
         let target = partial.to_str().ok_or_else(|| AppError::Files {
             detail: format!("{}: the path is not valid UTF-8", file.display()),
         })?;
@@ -36,7 +38,7 @@ impl DatabaseBackup for SqliteStore {
 
     // Copies into a private temporary folder, reads the copy and lets the folder go.
     fn snapshot(&self) -> Result<Vec<u8>, AppError> {
-        let dir = tempfile::tempdir().map_err(|error| files(&error))?;
+        let dir = private_temp_dir("rustymem-snapshot-", None).map_err(|error| files(&error))?;
         let file = dir.path().join("snapshot.db");
         self.copy_to(&file)?;
         fs::read(&file).map_err(|error| files(&error))
@@ -53,12 +55,22 @@ impl DatabaseBackup for SqliteStore {
             .map_err(storage)
     }
 
+    fn holds_history(&self) -> Result<bool, AppError> {
+        self.connection
+            .query_row(HISTORY, [], |row| row.get(0))
+            .map_err(storage)
+    }
+
     // Checks and upgrades the image in a private copy, then replaces the rows in one step.
     fn restore(&self, image: &[u8]) -> Result<(), AppError> {
         let staged = Staged::new(image)?;
-        self.replace_rows(&staged)
+        self.replace_rows(staged.rows())
     }
 }
+
+/// Whether the secret log or the seal holds anything.
+const HISTORY: &str = r"
+SELECT EXISTS (SELECT 1 FROM secret_uses) OR EXISTS (SELECT 1 FROM integrity)";
 
 /// Gives a finished copy its final name; a name taken meanwhile fails with `AlreadyExists` and
 /// keeps the file that holds it.
@@ -104,7 +116,7 @@ mod tests {
         store.copy_to(&copy).unwrap();
         assert_eq!(
             SqliteStore::open(&copy).unwrap().schema_version().unwrap(),
-            8
+            9
         );
         let left: Vec<_> = fs::read_dir(copy.parent().unwrap()).unwrap().collect();
         assert_eq!(left.len(), 1);
@@ -174,7 +186,7 @@ mod tests {
         let image = fs::read(&old_path).unwrap();
         let target = SqliteStore::open(&dir.path().join("target.db")).unwrap();
         target.restore(&image).unwrap();
-        assert_eq!(target.schema_version().unwrap(), 8);
+        assert_eq!(target.schema_version().unwrap(), 9);
         target
             .connection
             .execute_batch("SELECT read_count FROM memories")
@@ -221,6 +233,30 @@ mod tests {
             Err(AppError::AlreadyExists { .. })
         ));
         assert_eq!(fs::read(&file).unwrap(), b"first");
+    }
+
+    #[test]
+    fn an_image_with_rows_this_build_cannot_use_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = filled_store(dir.path(), "target.db");
+        let rows = [
+            "INSERT INTO hook_sessions VALUES ('s1', 0, 5000000000, 0, 1)",
+            "INSERT INTO hook_sessions VALUES ('bad id with spaces', 0, 0, 0, 1)",
+            "INSERT INTO secret_uses (at, action, credential, command, outcome)
+             VALUES (1, 'reveal', 'Not A Name!', NULL, 'denied')",
+        ];
+        for (index, row) in rows.iter().enumerate() {
+            let source = filled_store(dir.path(), &format!("source-{index}.db"));
+            source.connection.execute_batch(row).unwrap();
+            assert!(
+                matches!(
+                    target.restore(&source.snapshot().unwrap()),
+                    Err(AppError::Bundle(BundleFailure::DatabaseImage))
+                ),
+                "{row}"
+            );
+        }
+        assert_eq!(memory_count(&target), 1);
     }
 
     #[test]
@@ -305,6 +341,20 @@ mod tests {
         });
         assert!(matches!(failed, Err(AppError::Conflict)));
         assert_eq!(memory_count(&target), 1);
+    }
+
+    #[test]
+    fn a_secret_log_entry_alone_is_history_a_restore_would_lose() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        assert!(!store.holds_history().unwrap());
+        store
+            .connection
+            .execute_batch(
+                "INSERT INTO secret_uses (at, action, credential, command, outcome)
+                 VALUES (1, 'reveal', 'box', NULL, 'denied')",
+            )
+            .unwrap();
+        assert!(store.holds_history().unwrap());
     }
 
     #[test]

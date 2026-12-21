@@ -104,8 +104,9 @@ only in the keychain: never in the database, logs, exports, backups or MCP.
   answers ssh's password prompt itself over a private socket, so the password is in no variable,
   argument or file. Output hides it. macOS and Linux, OpenSSH 8.4+.
 - **`rustymem http NAME PATH`**: one HTTPS request to the stored host with the secret as bearer,
-  basic or a named header (`--auth`). System curl, no curlrc, proxies or redirects, two minutes
-  at most; exit 22 on an HTTP error.
+  basic or a named header (`--auth`). The stored host must be a name or an IP address, never a
+  URL. System curl, no curlrc, URL ranges, proxies or redirects, two minutes at most; exit 22 on
+  an HTTP error.
 - **`cred exec NAME --env VAR -- PROGRAM`**: gives the secret to one program, never a shell, and
   masks it as `********` in the output. Refuses shells, interpreters, wrappers and environment
   printers (also behind `sshpass`); `--stdin` for `sudo -S`. The widest door: the program decides
@@ -117,7 +118,8 @@ only in the keychain: never in the database, logs, exports, backups or MCP.
   `http` use it, and its host, port, user and kind cannot change. Binding asks nobody; `off`
   always asks you.
 - **Pinned host keys** (`cred pin NAME`): prints fingerprints to compare; `ssh` then accepts no
-  other key. Changing pins asks you.
+  other key. Changing pins asks you, with the fingerprints before and after; through the agent
+  even the first pin asks.
 - **Strict mode** (`config set exec off`): secrets reach only `ssh` and `http`. Turning it back on
   asks you.
 
@@ -228,7 +230,8 @@ command = "rustymem"
 args = ["mcp"]
 ```
 
-`rustymem config set mcp off` makes it refuse to serve.
+`rustymem config set mcp off` makes it refuse to serve, also in sessions already open (checked
+before each request and inside each write).
 
 ## How it compares
 
@@ -260,7 +263,7 @@ Use both: shared rules in the repository; personal facts, machine setups and les
 | `ssh <name> -- <command>`, `http <name> <path> [--method M] [--header 'N: v'] [--auth bearer\|basic\|header=NAME] [--data-stdin]` | See Security model. |
 | `mcp` | MCP server, memories only. |
 | `config [get \| set <key> <value>]` | `autosave`, `autosave-threshold 5..1000`, `autosave-limit 0..20`, `index-budget 500..9000`, `backup-dir off\|<absolute folder>`, `backup-keep 1..365`, `reveal-confirm`, `mcp`, `exec` (`off` = strict), `approval-window 0..480`. |
-| `import <dir> [--map file] [--dry-run] [--replace]`, `export <dir>` | Markdown in and out; exports never hold secrets. Files that share a name are all skipped. |
+| `import <dir> [--map file] [--dry-run] [--replace]`, `export <dir>` | Markdown in and out; exports never hold secrets and are readable only by you. Files that share a name are all skipped; a file over 1 MiB or not UTF-8 stops the import. |
 | `backup <file>` | A consistent copy of the database. |
 | `migrate export <file>`, `migrate import <file> [--replace]` | The whole installation with secrets, sealed by passphrase. |
 | `doctor` | Database and schema, a real keychain round trip (own service, never a credential's), macOS signature, seal and log chain, index size, backups, long memories. Opening a database newer than the build never changes it. |
@@ -268,7 +271,7 @@ Use both: shared rules in the repository; personal facts, machine setups and les
 Global options: `--db <path>` (or `RUSTYMEM_DB`), `--json`. Kinds: `user`, `feedback`, `project`,
 `reference`. Exit codes: 0 ok, 1 failure (also a change that raced another one: run it again),
 2 usage, 3 not found, 4 already exists, 5 invalid input or bundle, 6 secret not handed out,
-7 `cred handover` left secrets with the old build (it names them as `pending NAME`). Hooks
+7 `cred handover` left secrets where they were (it names them as `pending NAME`). Hooks
 always exit 0.
 
 ## Moving from auto memory
@@ -288,18 +291,23 @@ always exit 0.
 
 - macOS Keychain, Windows Credential Manager and the Linux Secret Service. Headless Linux without
   a Secret Service has no keychain: `cred add --secret-stdin` fails clearly and saves nothing.
+- Each database keeps its secrets in its own keychain service, `rustymem-db.<namespace>`, one
+  entry per version; the current version is committed with the change and a cut is finished at
+  the next start (decision 0029). Secrets of 0.8 stay in the shared service `rustymem-db` until
+  `rustymem cred handover --in-place` moves them (the installers run it; exit 7 lists what is
+  left, run it again to go on). A copy of the database file reads secrets but changes none until
+  `cred claim`.
 - macOS builds are signed ad hoc, so each secret trusts only its exact build and a new version
   must take them over. The installers do it before replacing the binary: the installed build runs
-  `cred handover` (one Touch ID), then `cred seal` with the new one (a second). The receiver
-  confirms each secret (`received NAME BYTES`, hidden `cred receive`), the old build keeps a copy
-  until then, and a stopped move replaces nothing: run the printed command to go on. For 0.6 and
-  older builds, `rekey-keychain-macos.sh` moves them.
+  `cred handover` (one Touch ID), then `cred seal` with the new one (a second). The new build
+  writes a version the old one reserved and confirms it (`received NAME BYTES`); a stopped move
+  replaces nothing and running the installer again resumes it with the same kept build.
+  `cred handover --to OLD --shared` gives the secrets back to a 0.8 build.
 - If macOS refuses the old build the deletion of an item, rustymem deletes it with the system's
   `security` tool (seen once, 2026-12-19).
 - Tests and the benchmark use a folder-based keychain (`RUSTYMEM_TEST_VAULT`) that only debug
   builds accept and never next to `RUSTYMEM_AGENT`; they drop every inherited `RUSTYMEM_*`.
-- Known limit: every database on the machine shares one keychain namespace (pending, decision
-  0027). The Codex sandbox cannot reach the keychain (`CODEX_SANDBOX` is detected).
+- The Codex sandbox cannot reach the keychain (`CODEX_SANDBOX` is detected).
 
 ## Backups
 
@@ -308,7 +316,8 @@ always exit 0.
   `<folder>/db-<id>/memory-YYYY-MM-DD.db` (UTC; `<id>` from the database's path, so databases
   sharing a folder never prune each other). The newest `backup-keep` stay (30); other files,
   including copies from older versions directly in the folder, are never touched. A failed backup
-  shows in the index; `doctor` shows count and latest.
+  shows in the index; `doctor` shows count and latest. Copies dated after today (a wrong clock)
+  are neither counted nor pruned, and an empty file is not a backup.
 - To restore: quit sessions that use memory and copy a backup over `memory.db`.
 
 ## Moving to a new machine or reinstalling
@@ -317,12 +326,14 @@ always exit 0.
   character passphrase (Argon2id, XChaCha20-Poly1305), typed twice without echo or via
   `--passphrase-stdin`. Lose the passphrase and the file is useless. A missing secret or a change
   to the database during the export stops it.
-- `migrate import <file>` needs an empty installation (or `--replace`, after saving a copy as
+- `migrate import <file>` needs an empty installation, with no secret log or seal either (or
+  `--replace`, after saving a copy as
   `memory-before-import-<unix seconds>.db`). The bundle is migrated and checked on a copy first
-  (schema, columns, foreign keys, rows, both search indexes, exact secrets), then the rows and
-  keychain writes happen in one transaction and a failure restores the keychain. It never weakens
-  local protections (`reveal-confirm`, `exec`, a shorter `approval-window`, `backup-dir` keep
-  their local value; the result lists them). A wrong passphrase or damaged file gives one message
+  (schema, columns, foreign keys, rows, both search indexes, exact secrets) and read through this
+  build's own views in a clean database; then the rows and keychain versions change in one
+  transaction, and a failure deletes only the new versions. It never weakens
+  local protections (`reveal-confirm`, `exec`, `mcp`, a shorter `approval-window`, `backup-dir`
+  and `backup-keep` keep their local value; the result lists them). A wrong passphrase or damaged file gives one message
   (exit 5) and changes nothing.
 - Keep the bundle as private as the keychain and delete it when done.
 
@@ -330,8 +341,9 @@ always exit 0.
 
 `claude plugin uninstall rustymem-db@rustymem-db`, delete the binary and, if you want, the
 database folder (`~/Library/Application Support/rustymem-db`, `~/.local/share/rustymem-db`,
-`%APPDATA%\rustymem-db\data`). Secrets stay in the keychain service `rustymem-db` until
-`rustymem cred rm <name>` or the system keychain app removes them.
+`%APPDATA%\rustymem-db\data`). Secrets stay in the keychain services `rustymem-db.<namespace>`
+(see `doctor`) and `rustymem-db` until `rustymem cred rm <name>` or the system keychain app
+removes them.
 
 ## Development
 

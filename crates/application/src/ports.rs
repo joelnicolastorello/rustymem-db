@@ -10,6 +10,7 @@ use rustymem_domain::{
 };
 
 use crate::error::AppError;
+use crate::vault::{BuildId, EntryAddress, SecretSlot, StagedSecret, VaultSummary};
 use crate::views::{
     Approval, BinarySignature, ExportBundle, HttpRequest, Integrity, LogChain, MemoryFilter,
     MemorySummary, MigrationPayload, RawMapping, RawMemory, SearchQuery, SearchResults,
@@ -71,7 +72,7 @@ pub trait CredentialRepository {
     fn list(&self, topic: Option<&TopicName>) -> Result<Vec<Credential>, AppError>;
 }
 
-/// The operating system keychain.
+/// One keychain service with one plain entry per name: the `doctor` probe and the seal key.
 pub trait SecretVault {
     /// Saves or replaces a secret.
     fn store(&self, name: &CredentialName, secret: &SecretValue) -> Result<(), AppError>;
@@ -79,6 +80,45 @@ pub trait SecretVault {
     fn read(&self, name: &CredentialName) -> Result<Option<SecretValue>, AppError>;
     /// Deletes a secret; a missing one is not an error.
     fn delete(&self, name: &CredentialName) -> Result<(), AppError>;
+}
+
+/// Reads the current secret of a credential (decision 0029).
+pub trait SecretReader {
+    /// The current secret; `None` when its entry is not there.
+    fn read(&self, name: &CredentialName) -> Result<Option<SecretValue>, AppError>;
+    /// Where the current secret is kept; every new secret gets a new version, so two equal
+    /// slots mean the secret did not change in between.
+    fn current(&self, name: &CredentialName) -> Result<SecretSlot, AppError>;
+}
+
+/// Credential secrets in versioned keychain entries of this database's own namespace: a new
+/// secret is written to an entry of its own first, made current inside the transaction of the
+/// change, and the entry it replaces is deleted after the commit, so a failed or cut change
+/// never touches the secret in use (decision 0029).
+pub trait CredentialSecrets: SecretReader {
+    /// Records a new version as pending, in a step committed on its own, without writing it;
+    /// for an entry another build writes. Outside any transaction.
+    fn reserve(&self, name: &CredentialName) -> Result<StagedSecret, AppError>;
+    /// Reserves a version and writes the secret to its entry, read back to check it. Outside any
+    /// transaction.
+    fn stage(&self, name: &CredentialName, secret: &SecretValue) -> Result<StagedSecret, AppError>;
+    /// Inside the transaction of the change: makes a staged version current and marks the one it
+    /// replaces for deletion. `Conflict` when the version is no longer pending (collected after
+    /// a cut) or `replaces` no longer holds.
+    fn adopt(&self, staged: &StagedSecret) -> Result<(), AppError>;
+    /// Inside the transaction of the change: marks the current secret of a credential for
+    /// deletion.
+    fn retire(&self, name: &CredentialName) -> Result<(), AppError>;
+    /// After a change failed: deletes a staged version that was never adopted.
+    fn discard(&self, staged: &StagedSecret) -> Result<(), AppError>;
+    /// Outside any transaction: deletes the entries marked for deletion and the staged ones a
+    /// cut left behind; returns how many could not be deleted yet (a later run tries again).
+    fn settle(&self) -> Result<usize, AppError>;
+    /// The namespace and what is left to move or clean.
+    fn summary(&self) -> Result<VaultSummary, AppError>;
+    /// Records this database file as where its namespace lives, after the file moved; a copy
+    /// claimed beside its original would delete entries the original still uses.
+    fn claim_here(&self) -> Result<(), AppError>;
 }
 
 /// Starts programs for `cred exec`.
@@ -135,8 +175,9 @@ pub trait HttpClient {
 pub trait HostKeyScanner {
     /// The keys the host offers, one `TYPE BASE64` per line.
     fn scan(&self, host: &Host, port: Option<Port>) -> Result<String, AppError>;
-    /// The SHA256 fingerprint of each key, as ssh shows them.
-    fn fingerprints(&self, keys: &HostKeys) -> Vec<String>;
+    /// The SHA256 fingerprint of each key, as ssh shows them; a key that cannot be read is an
+    /// error, never an empty fingerprint.
+    fn fingerprints(&self, keys: &HostKeys) -> Result<Vec<String>, AppError>;
 }
 
 /// Approvals that cover later uses of a credential for a while (`approval-window`).
@@ -159,14 +200,37 @@ pub trait ApprovalGrants {
 
 /// Gives secrets to another build of rustymem, which stores each one as its own.
 pub trait SecretReceiver {
-    /// Runs `binary` to store `secret` under `name` in the system's secret store; it succeeds
-    /// only when that build could store the secret and read it back.
+    /// The build at `binary`, by the hash of its file.
+    fn identify(&self, binary: &Path) -> Result<BuildId, AppError>;
+    /// Runs `binary` to write the secret of `name` to the entry reserved at `at`, or to the
+    /// shared service of rustymem 0.8 and older (`None`); it succeeds only when that build
+    /// stored the secret there and read it back.
     fn receive(
         &self,
         binary: &Path,
         name: &CredentialName,
+        at: Option<&EntryAddress>,
         secret: &SecretValue,
     ) -> Result<(), AppError>;
+}
+
+/// Keychain entries addressed directly, for the receiving side of `cred handover`: the version
+/// another build reserved, or the shared service of rustymem 0.8 and older (`None`) when the
+/// sender is that old.
+pub trait AddressedEntries {
+    /// Writes a secret, never over an existing versioned entry.
+    fn write(
+        &self,
+        name: &CredentialName,
+        at: Option<&EntryAddress>,
+        secret: &SecretValue,
+    ) -> Result<(), AppError>;
+    /// Reads an entry back; `None` when there is none.
+    fn read(
+        &self,
+        name: &CredentialName,
+        at: Option<&EntryAddress>,
+    ) -> Result<Option<SecretValue>, AppError>;
 }
 
 /// Asks the person at the computer whether a secret may be handed out.
@@ -250,6 +314,9 @@ pub trait DatabaseBackup {
     /// A mark that changes whenever another process commits a write; two equal marks mean
     /// nobody else wrote in between.
     fn change_mark(&self) -> Result<i64, AppError>;
+    /// Whether the database keeps a history a restore would lose: entries in the secret log or
+    /// a seal. Autosave counters of assistant sessions are not history.
+    fn holds_history(&self) -> Result<bool, AppError>;
     /// Replaces every row of the open database with the rows of a checked image, upgraded to
     /// this schema, inside the caller's transaction (or one of its own); remembered approvals
     /// and seals of the image are dropped. A bad image fails with `Bundle(DatabaseImage)` and
@@ -273,8 +340,12 @@ pub trait MigrationArchive {
 
 /// The folder that holds the automatic daily backups.
 pub trait BackupFolder {
-    /// The daily backups in the folder, ignoring every other file; none when it does not exist.
+    /// The daily backups in the folder that pass the checks of a copy (a whole database of a
+    /// known version, readable and sound), ignoring every other file; none when the folder does
+    /// not exist.
     fn daily_backups(&self, dir: &Path) -> Result<Vec<DailyBackupName>, AppError>;
+    /// The files named like daily backups that are not valid copies (cut, empty, damaged).
+    fn damaged_backups(&self, dir: &Path) -> Result<Vec<DailyBackupName>, AppError>;
     /// Deletes one daily backup.
     fn remove(&self, dir: &Path, name: &DailyBackupName) -> Result<(), AppError>;
 }

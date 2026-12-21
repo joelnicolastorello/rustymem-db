@@ -3,7 +3,7 @@
 use std::process::{Command, Stdio};
 
 use rustymem_application::{AppError, HostKeyScanner};
-use rustymem_domain::{Host, HostKeys, Port};
+use rustymem_domain::{DomainError, Host, HostKeys, Port, host_key_bytes};
 use sha2::{Digest, Sha256};
 
 use super::{ChildPrograms, KEPT, SYSTEM_PATH};
@@ -39,17 +39,21 @@ impl HostKeyScanner for ChildPrograms {
         Ok(text)
     }
 
-    fn fingerprints(&self, keys: &HostKeys) -> Vec<String> {
-        keys.keys().iter().map(|key| fingerprint(key)).collect()
+    fn fingerprints(&self, keys: &HostKeys) -> Result<Vec<String>, AppError> {
+        keys.keys()
+            .iter()
+            .map(|key| fingerprint(key).map_err(AppError::from))
+            .collect()
     }
 }
 
-/// `TYPE SHA256:...` as `ssh-keygen -l` prints it.
-fn fingerprint(key: &str) -> String {
-    let (kind, body) = key.split_once(' ').unwrap_or((key, ""));
-    let digest =
-        decode_base64(body).map_or_else(String::new, |bytes| encode_base64(&Sha256::digest(bytes)));
-    format!("{kind} SHA256:{digest}")
+/// `TYPE SHA256:...` as `ssh-keygen -l` prints it; a key that is not well formed is an error.
+fn fingerprint(key: &str) -> Result<String, DomainError> {
+    let (kind, bytes) = host_key_bytes(key)?;
+    Ok(format!(
+        "{kind} SHA256:{}",
+        encode_base64(&Sha256::digest(bytes))
+    ))
 }
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -69,35 +73,29 @@ fn encode_base64(bytes: &[u8]) -> String {
     text
 }
 
-// Standard base64, padding optional.
-fn decode_base64(text: &str) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
-    let mut buffer = 0_u32;
-    let mut bits = 0;
-    for symbol in text.trim_end_matches('=').bytes() {
-        let value = ALPHABET.iter().position(|letter| *letter == symbol)?;
-        buffer = (buffer << 6) | u32::try_from(value).ok()?;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            bytes.push(u8::try_from((buffer >> bits) & 0xff).ok()?);
-        }
-    }
-    Some(bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    // The key of 32 bytes 0 to 31, as `ssh-keygen` would write it.
+    const KEY: &str =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
+
     #[test]
-    fn base64_round_trips_and_fingerprints_look_like_ssh_keygen() {
+    fn base64_encodes_and_fingerprints_look_like_ssh_keygen() {
         assert_eq!(encode_base64(b"hello"), "aGVsbG8");
-        assert_eq!(decode_base64("aGVsbG8=").unwrap(), b"hello");
-        // `printf 'abc' | openssl dgst -sha256 -binary | base64` without padding.
         assert_eq!(
-            fingerprint("ssh-ed25519 YWJj"),
-            "ssh-ed25519 SHA256:ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0"
+            fingerprint(KEY).unwrap(),
+            "ssh-ed25519 SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA"
         );
+    }
+
+    #[test]
+    fn a_key_that_is_not_well_formed_has_no_fingerprint() {
+        assert!(fingerprint("ssh-ed25519 YWJj").is_err());
+        let stored = HostKeys::from_stored("ssh-ed25519 YWJj").unwrap();
+        assert!(ChildPrograms.fingerprints(&stored).is_err());
+        let good = HostKeys::parse(KEY).unwrap();
+        assert_eq!(ChildPrograms.fingerprints(&good).unwrap().len(), 1);
     }
 }

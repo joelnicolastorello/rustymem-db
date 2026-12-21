@@ -92,9 +92,11 @@ pub(super) fn call(ports: &McpPorts<'_>, params: Value) -> Result<Value, RpcErro
         .map_err(|_| RpcError::new(INVALID_PARAMS, text::INVALID_PARAMS))?;
     let outcome = match name.as_str() {
         "find" => with_args(arguments, |args| find(ports, args)),
-        "show" => with_args(arguments, |args| show(ports, &args)),
-        "add" => with_args(arguments, |args| add(ports, &args)),
-        "append" => with_args(arguments, |args| append(ports, &args)),
+        "show" => parsed(arguments).and_then(|args| while_enabled(ports, || show(ports, &args))),
+        "add" => parsed(arguments).and_then(|args| while_enabled(ports, || add(ports, &args))),
+        "append" => {
+            parsed(arguments).and_then(|args| while_enabled(ports, || append(ports, &args)))
+        }
         _ => return Err(RpcError::new(INVALID_PARAMS, text::UNKNOWN_TOOL)),
     };
     Ok(match outcome {
@@ -108,9 +110,39 @@ fn with_args<A: DeserializeOwned>(
     arguments: Value,
     run: impl FnOnce(A) -> Result<String, AppError>,
 ) -> Result<String, String> {
-    let args = serde_json::from_value(arguments)
-        .map_err(|error| text::bad_arguments(&error.to_string()))?;
-    run(args).map_err(|error| messages::error(&error))
+    run(parsed(arguments)?).map_err(|error| messages::error(&error))
+}
+
+// The arguments of a tool, or the text of an error result.
+fn parsed<A: DeserializeOwned>(arguments: Value) -> Result<A, String> {
+    serde_json::from_value(arguments).map_err(|error| text::bad_arguments(&error.to_string()))
+}
+
+// Runs a write, or a read that counts reads, in one transaction that reads the `mcp` setting
+// first, so nothing happens once the owner turned the server off, even in a session opened before.
+fn while_enabled(
+    ports: &McpPorts<'_>,
+    write: impl FnOnce() -> Result<String, AppError>,
+) -> Result<String, String> {
+    let mut write = Some(write);
+    let mut done = None;
+    let mut off = false;
+    let result = ports.work.run(&mut || {
+        if !ports.settings.load()?.mcp {
+            off = true;
+            return Err(AppError::Conflict);
+        }
+        if let Some(write) = write.take() {
+            done = Some(write()?);
+        }
+        Ok(())
+    });
+    match (off, result, done) {
+        (true, _, _) => Err(text::disabled()),
+        (false, Ok(()), Some(output)) => Ok(output),
+        (false, Err(error), _) => Err(messages::error(&error)),
+        (false, Ok(()), None) => Err(messages::error(&AppError::Conflict)),
+    }
 }
 
 /// `find`: memories only, so credentials never change which memories come back; any
@@ -126,7 +158,8 @@ fn find(ports: &McpPorts<'_>, args: FindArgs) -> Result<String, AppError> {
     Ok(render::results(&results))
 }
 
-/// `show`: whole memories.
+/// `show`: whole memories, at most `MAX_SHOWN_NAMES` names a call, so one request cannot load
+/// every body at once.
 fn show(ports: &McpPorts<'_>, args: &ShowArgs) -> Result<String, AppError> {
     let memories = MemoryQueries::new(ports.memories, ports.clock).show(&args.names, ports.work)?;
     Ok(render::memories(&memories))

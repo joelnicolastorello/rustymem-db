@@ -29,6 +29,11 @@ impl RpcError {
     }
 }
 
+/// The reply to a line that is not valid UTF-8.
+pub(super) fn parse_failure() -> Value {
+    failure(&Value::Null, &RpcError::new(PARSE_ERROR, text::PARSE_ERROR))
+}
+
 /// Answers one request line; notifications and replies from the client get no answer.
 pub(super) fn handle_line(ports: &McpPorts<'_>, line: &str) -> Option<Value> {
     let Ok(message) = serde_json::from_str::<Value>(line) else {

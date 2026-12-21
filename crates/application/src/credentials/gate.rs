@@ -1,7 +1,8 @@
 //! The gate every secret passes through: approval when it is on, and an entry in the log always.
 
 use rustymem_domain::{
-    RevealConfirm, SecretAction, SecretOutcome, SecretRequest, SecretUse, Settings, Timestamp,
+    CredentialName, RevealConfirm, SecretAction, SecretOutcome, SecretRequest, SecretUse, Settings,
+    Timestamp,
 };
 
 use crate::error::{AppError, Refusal};
@@ -13,6 +14,14 @@ use crate::views::{Approval, Integrity};
 
 /// Checks, after the owner answered, that what the request was decided on is unchanged.
 pub(crate) type StillCurrent<'c> = &'c dyn Fn() -> Result<(), AppError>;
+
+/// How a request went through, so the policy it was decided under can be checked again under
+/// the write lock, right before the secret is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Admission {
+    action: SecretAction,
+    outcome: SecretOutcome,
+}
 
 /// Decides whether a request for secrets goes through and logs the decision.
 pub struct SecretGate<'a> {
@@ -63,8 +72,22 @@ impl<'a> SecretGate<'a> {
     /// Lets the request through, asking first when approvals are on or the action always asks;
     /// logs it either way. A log that cannot be written stops the request, so nothing is handed
     /// out unrecorded, and an approval is remembered only after its entry is in the log.
-    pub(crate) fn admit(&self, request: SecretRequest) -> Result<(), AppError> {
+    pub(crate) fn admit(&self, request: SecretRequest) -> Result<Admission, AppError> {
         self.admit_while(request, &|| Ok(()))
+    }
+
+    /// Runs `step` holding the write lock of the gate's transactions, when it has them: a
+    /// credential write (which changes the keychain inside its own transaction) can then not
+    /// land between what `step` checks and what it reads.
+    pub(crate) fn locked<T>(
+        &self,
+        mut step: impl FnMut() -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        if let Some(work) = self.work {
+            in_transaction(work, step)
+        } else {
+            step()
+        }
     }
 
     /// Like [`Self::admit`]; when the owner approves, `current` must still hold before the
@@ -75,7 +98,7 @@ impl<'a> SecretGate<'a> {
         &self,
         request: SecretRequest,
         current: StillCurrent<'_>,
-    ) -> Result<(), AppError> {
+    ) -> Result<Admission, AppError> {
         let tampered = self.tampered()?;
         let settings = if tampered {
             safest()
@@ -91,6 +114,7 @@ impl<'a> SecretGate<'a> {
             return Err(AppError::NotApproved(refusal));
         }
         let now = self.clock.now();
+        let action = request.action;
         let outcome = self.decide(&request, &settings, now)?;
         let entry = SecretUse {
             at: now,
@@ -102,9 +126,65 @@ impl<'a> SecretGate<'a> {
             self.remember(&entry, &settings, tampered, current)?;
         }
         match outcome {
-            SecretOutcome::Given | SecretOutcome::Approved | SecretOutcome::Remembered => Ok(()),
+            SecretOutcome::Given | SecretOutcome::Approved | SecretOutcome::Remembered => {
+                Ok(Admission { action, outcome })
+            }
             SecretOutcome::Denied => Err(AppError::NotApproved(Refusal::Denied)),
             SecretOutcome::NoPrompt => Err(AppError::NotApproved(Refusal::NoPrompt)),
+        }
+    }
+
+    /// Checks, under the write lock and right before the secret is read, that the settings as
+    /// they are now still let this admission through: `cred exec` still on, and a request that
+    /// went through without a question (approvals off, or a remembered approval) still needs
+    /// none. A fresh approval of this exact request stands. A change means `Conflict`: the
+    /// command is run again and asks under the new settings.
+    pub(crate) fn recheck(
+        &self,
+        admission: Admission,
+        credential: &CredentialName,
+    ) -> Result<(), AppError> {
+        let tampered = self.tampered()?;
+        let settings = if tampered {
+            safest()
+        } else {
+            self.settings.load()?
+        };
+        if admission.action == SecretAction::Exec && !settings.exec {
+            let refusal = if tampered {
+                Refusal::Tampered
+            } else {
+                Refusal::ExecOff
+            };
+            return Err(AppError::NotApproved(refusal));
+        }
+        let asks = admission.action.always_asks() || settings.reveal_confirm == RevealConfirm::On;
+        let still = match admission.outcome {
+            SecretOutcome::Given => !asks,
+            SecretOutcome::Remembered => {
+                self.still_covered(admission.action, credential, &settings)?
+            }
+            SecretOutcome::Approved => true,
+            SecretOutcome::Denied | SecretOutcome::NoPrompt => false,
+        };
+        if still {
+            Ok(())
+        } else {
+            Err(AppError::Conflict)
+        }
+    }
+
+    // Whether a remembered approval still covers the action under the current settings.
+    fn still_covered(
+        &self,
+        action: SecretAction,
+        credential: &CredentialName,
+        settings: &Settings,
+    ) -> Result<bool, AppError> {
+        let open = action.uses_secret() && settings.approval_window.minutes() > 0;
+        match self.grants {
+            Some(grants) if open => grants.covered(credential, action, self.clock.now()),
+            _ => Ok(false),
         }
     }
 
@@ -239,6 +319,8 @@ pub(crate) mod fakes {
         pub grants: RefCell<Vec<(CredentialName, SecretAction, Timestamp)>>,
         /// Settings another command stores when the next transaction begins.
         pub meanwhile: RefCell<Option<Settings>>,
+        /// Whether a transaction is running now.
+        pub inside: Cell<bool>,
     }
 
     impl GateWorld {
@@ -256,6 +338,7 @@ pub(crate) mod fakes {
                 seal: Cell::new(Integrity::Intact),
                 grants: RefCell::new(Vec::new()),
                 meanwhile: RefCell::new(None),
+                inside: Cell::new(false),
             }
         }
 
@@ -296,7 +379,10 @@ pub(crate) mod fakes {
             if let Some(other) = self.meanwhile.borrow_mut().take() {
                 *self.settings.borrow_mut() = other;
             }
-            operation()
+            let outer = self.inside.replace(true);
+            let result = operation();
+            self.inside.set(outer);
+            result
         }
     }
 

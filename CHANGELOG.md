@@ -2,6 +2,81 @@
 
 ## Unreleased
 
+Decision 0029 and the rest of the fourth review (`recomendaciones-4.md`). Schema 9.
+
+- Changed (keychain): each database keeps its secrets in its own keychain service,
+  `rustymem-db.<namespace>`, one entry per version (`NAME#VERSION`); the current version is
+  committed in SQLite with the change, a journal finishes or undoes a cut at the next start, and
+  old versions are deleted after the commit. Two databases no longer share secrets of the same
+  name, a failed commit never undoes a later rotation, and an approval in flight notices a new
+  secret stored in the same second.
+- Added: `cred handover --in-place` moves the secrets of rustymem 0.8 out of the shared service,
+  resumable, exit 7 with `pending NAME` lines for what is left; `doctor` shows the namespace and
+  what is left to move or delete. The upgrade itself touches no keychain entry.
+- Changed: `cred handover` is resumable per entry and asks nothing of the old entries; the new
+  build writes a version the sender reserved (`cred receive NAME --namespace NS --version V`).
+  `cred handover --to OLD --shared` gives the secrets back to a 0.8 build. A handover from a 0.8
+  build lands in the shared service, ready for `--in-place`.
+- Added: `cred claim`. A copy of a database file (or a moved one) reads secrets but changes none
+  until it is claimed (exit 1, `ForeignCopy`).
+- Fixed: `migrate import` copies the image into a clean database of this build and checks every
+  row through this build's views before and after replacing the rows; an image's own views and
+  triggers no longer decide what is accepted. `backup-dir` and `backup-keep` stay local, and a
+  setting name with spaces around it is refused (in an image, and by a new trigger).
+- Fixed: imported settings can no longer keep `mcp` on or weaken a protection through a name
+  that only looks like a setting.
+- Fixed: after an approval, the gate checks again that `exec` is on and that approvals did not
+  become required meanwhile.
+- Fixed: a waiting MCP request reads nothing once MCP is off; MCP refuses text that is not UTF-8
+  instead of saving it damaged; the 20-name limit of `show` applies to the CLI and the agent too.
+- Fixed: forwarded hooks read only transcripts inside the assistant's folders, without following
+  links; the agent creates its folder private, notices a silent client that went away and stops
+  the whole process group of its command.
+- Fixed: `cred pin` refuses malformed public keys and reports a scanner failure instead of
+  dropping it; the HTTP approval names how the credential is sent (`auth=bearer` and so on).
+- Fixed: a damaged daily backup (failed `quick_check` or another schema) no longer counts as a
+  backup; a new database file is `0600` from creation.
+- Fixed: a Markdown export reads in one transaction and publishes a finished folder by rename;
+  front matter with default values stays front matter; a save without a result stops holding the
+  autosave reminder after eight later calls.
+- Changed: the help and the `cred bind` question say a bound credential serves `rustymem ssh`
+  and `rustymem http`.
+- Scripts (macOS, checked with `sh -n` only): the installers keep the exact receiving build and
+  a record of the install phase, resume from it, back up the database before the first move,
+  check the installed file by hash and then run `cred handover --in-place` and `cred seal`; the
+  rekey script reruns the resumable handover for 0.9 builds, keeps the 0.7–0.8 fallback on the
+  original database, needs no temporary names in the shared service, and tells a bound secret
+  from a refused one.
+Decision 0028, from a fourth review of 0.8.2. Schema still 8.
+
+- Fixed (privacy): backup, snapshot and restore staging, the askpass folder and the handover's
+  scratch database are `0700`/`0600` from creation, whatever the umask; a Markdown export is
+  private to the user and writes through unique temporary files.
+- Fixed: after an approval, the last check of the credential and the keychain read happen under
+  the write lock, so a rotation cannot slip in between.
+- Fixed: through the agent, `cred pin` always asks, the first pin too; every pin question shows
+  host, port, source and the fingerprints before and after.
+- Fixed: `config set mcp off` also ends MCP sessions already open, before the next request and
+  inside each write; MCP `show` takes at most 20 names.
+- Fixed: `migrate import` keeps `mcp` off and the local `backup-keep`; a database whose only data
+  is the secret log or a seal needs `--replace`; session and secret-log rows of the image are
+  checked; a bundle over 2 GiB is never written.
+- Fixed: `rustymem http` turns curl's URL ranges off and refuses a stored host that is not a
+  name or an IP address.
+- Fixed: approval questions name the destination of an assistant's `cred bind`, both values of
+  a longer `approval-window`, and that a remembered approval covers any command of that kind.
+- Fixed: Markdown import refuses a file over 1 MiB or not UTF-8 instead of cutting it; front
+  matter closes only at a whole `---` line and a block without known fields stays body.
+- Fixed: daily backups dated after today never push out today's copy; an empty file is not a
+  backup.
+- Fixed: the agent's 30 seconds for a request are a total, a client that stops reading is
+  dropped and its command stopped, and a forwarded HTTP body travels as bytes up to 16 MiB.
+- Fixed: the autosave count no longer depends on how the transcript is cut into reads.
+- Changed: `show` with a name twice shows it once.
+- Scripts (macOS, untested here): the rekey script's temporary names are short and never
+  overwrite an existing item, its progress list survives refusals, and `install.sh` keeps the
+  new build when a move fails.
+
 Decision 0027, from a third review of the 0026 fixes. Schema still 8.
 
 - Fixed (isolation): `RUSTYMEM_TEST_VAULT` is refused by release builds and together with

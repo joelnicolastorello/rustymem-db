@@ -54,11 +54,7 @@ pub fn forward(cli: &Cli, raw: &[OsString]) -> Option<ExitCode> {
         Err(error) => return Some(fail_startup(cli, &error)),
     };
     Some(
-        match forward_to_agent(
-            Path::new(&socket),
-            args,
-            stdin.as_deref().map(str::as_bytes),
-        ) {
+        match forward_to_agent(Path::new(&socket), args, stdin.as_deref()) {
             Ok(code) => ExitCode::from(code),
             Err(error) => fail_startup(cli, &error),
         },

@@ -130,6 +130,12 @@ pub struct ToolCall<'a> {
 }
 
 impl ToolCall<'_> {
+    /// Whether the call saves a memory, so its result decides whether the count starts over.
+    #[must_use]
+    pub fn saves_memory(&self) -> bool {
+        self.command.is_some_and(is_memory_save)
+    }
+
     /// Work is an edit tool or a shell command that is not read-only; looking is not work.
     fn is_work(&self) -> bool {
         WORK_TOOLS.contains(&self.name)
@@ -149,7 +155,7 @@ impl Activity {
     #[must_use]
     pub fn with_call(self, call: ToolCall<'_>) -> Self {
         let work = u32::from(call.is_work());
-        let calls_after_save = if call.confirmed && call.command.is_some_and(is_memory_save) {
+        let calls_after_save = if call.confirmed && call.saves_memory() {
             Some(0)
         } else {
             self.calls_after_save

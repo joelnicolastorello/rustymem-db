@@ -10,14 +10,23 @@
 # Usage: sh scripts/rekey-keychain-macos.sh OLD_BINARY NEW_BINARY
 #   OLD_BINARY  the installed binary, still in its place.
 #   NEW_BINARY  the build that will read the secrets from now on (any path; its code counts).
-# From 0.7.0 the old build does it with `cred handover`, after one approval (Touch ID or the
-# login password). From 0.5.0 to 0.6.x it uses `cred exec --stdin` with a copy of the database
-# (bound credentials are refused and listed); older builds print each secret into the script.
+# Which path runs depends on the old build:
+#   - With `cred handover --in-place` (0.9 and later): `cred handover --to NEW`, one approval
+#     (Touch ID or the login password), resumable per secret. Nothing else is tried.
+#   - 0.7.0 to 0.8.x (`cred handover` without `--in-place`): the same command, then each secret it
+#     left moves one by one with `cred exec --stdin` on the original database (no copy: a copy
+#     carries the seal of another path). The new build stores it under a temporary name in a
+#     scratch database, the old build deletes its item, and the new build stores the secret again
+#     in the shared service through the 0.8 receiver path. Credentials bound to their host are
+#     listed so they can be freed with `cred bind NAME off`.
+#   - 0.5.0 to 0.6.x (no handover): the one-by-one path alone.
+#   - Older builds are refused: install 0.8.2 first.
 # Secrets are never printed to the screen, passed as command arguments or written to disk.
 #
 # Each secret moves as one step that signals cannot cut; Ctrl-C stops after the current one.
-# Moved names are listed in ~/.local/state/rustymem-db, so running the script again goes on
-# where it stopped.
+# Exit codes: 0 everything moved (or nothing to do), 6 the old build refused (approval denied or
+# seal check failed), 7 some secrets are left (one `pending NAME` line each; running again
+# resumes and what moved stays moved), 1 any other failure.
 set -eu
 
 # Prints one progress line.
@@ -41,106 +50,63 @@ team_of() {
     codesign -dvvv "$1" 2>&1 | sed -n 's/^TeamIdentifier=//p' | grep -v '^not set$' || true
 }
 
-# Prints the secret of a credential followed by "x", so trailing line breaks survive capture.
-reveal() {
-    "$1" --db "$2" cred show "$3" --reveal && printf x
+# Removes the scratch folder on exit, unless it still holds a secret.
+finish() {
+    [ "$KEEP_WORK" -eq 1 ] || rm -rf "$WORK"
 }
 
-# Whether the new binary reads back exactly what the old one revealed.
-same_secret() {
-    check=$(reveal "$NEW" "$NEW_DB" "$1") || return 1
-    [ "$check" = "$2" ]
-}
-
-# Puts a secret back under the old binary after a failed move.
-restore() {
-    "$NEW" --db "$NEW_DB" cred rm "$1" >/dev/null 2>&1 || true
-    printf '%s' "${2%x}" | "$OLD" --db "$OLD_DB" cred add "$1" --secret-stdin >/dev/null ||
-        fail "could not put back the secret of $1; it was read but not stored again."
-}
-
-# Deletes the old item, with the new binary first because macOS can refuse the old one, and
-# stores the secret with the new binary; puts it back on failure.
-move_secret() {
-    "$NEW" --db "$NEW_DB" cred add "$1" >/dev/null 2>&1 || true
-    if ! "$NEW" --db "$NEW_DB" cred rm "$1" >/dev/null 2>&1; then
-        "$OLD" --db "$OLD_DB" cred rm "$1" >/dev/null ||
-            fail "could not delete the old keychain item of $1; nothing was changed."
-    fi
-    if printf '%s' "${2%x}" | "$NEW" --db "$NEW_DB" cred add "$1" --secret-stdin >/dev/null &&
-        same_secret "$1" "$2"; then
-        printf '%s\n' "$1" >>"$DONE"
-        moved=$((moved + 1))
-    else
-        restore "$1" "$2"
-        fail "the new binary could not store $1; the old item was put back."
-    fi
-}
-
-# Moves one secret with `cred exec --stdin` (0.5.0 and 0.6.x, which print a secret only to a
-# terminal). Only the old build may delete its item, so: the old build hands the secret to the
-# new one under a temporary name, deletes its own item, and the new build stores it again under
-# the real name.
+# Moves one secret with `cred exec --stdin`. Only the old build may delete its item, so: the old
+# build hands the secret to the new one under a temporary name, deletes its own item, and the new
+# build stores it again in the shared service under the real name.
 exec_one() {
-    temp="rekey-$1"
+    # A short name of this run only; it lives in the scratch database's own namespace.
+    serial=$((serial + 1))
+    temp="rekey-tmp-$$-$serial"
     status=0
-    "$OLD" --db "$OLD_DB" cred exec "$1" --stdin -- "$NEW" --db "$NEW_DB" cred add "$temp" \
-        --secret-stdin >/dev/null 2>&1 || status=$?
+    "$OLD" cred exec "$1" --stdin -- "$NEW" --db "$NEW_DB" cred add "$temp" \
+        --secret-stdin >/dev/null 2>"$WORK/err" || status=$?
     case $status in
     0) ;;
     3)
         # The handover said this one has a secret; finding none is not "nothing to move".
-        if printf '%s\n' $left | grep -qxF -- "$1"; then
+        if printf '%s\n' "$left" | grep -qxF -- "$1"; then
             fail "the old build no longer has the secret of $1, which the handover left with it."
         fi
         without=$((without + 1))
         return 0
         ;;
     6)
-        refused="$refused $1"
+        if grep -q 'bound to its host' "$WORK/err"; then
+            bound="$bound $1"
+        else
+            refused="$refused $1"
+        fi
         return 0
         ;;
     *) fail "could not move the secret of $1 (exit code $status)." ;;
     esac
-    # macOS may refuse the old build ("Invalid attempt to change the owner of this item"); any
-    # program may delete an item, so the system tool does it then.
-    "$OLD" --db "$OLD_DB" cred rm "$1" >/dev/null 2>&1 ||
-        security delete-generic-password -s rustymem-db -a "$1" >/dev/null 2>&1 ||
-        fail "the old item of $1 could not be deleted; the new build holds it as $temp."
-    "$NEW" --db "$NEW_DB" cred exec "$temp" --stdin -- "$NEW" --db "$SPARE_DB" cred add "$1" \
-        --secret-stdin >/dev/null 2>&1 ||
-        fail "the new build could not store $1; it still holds it as $temp."
+    # Only the keychain item goes, never the credential's row: `cred rm` of the old build would
+    # delete the row too. macOS may refuse the old build itself, but any program may delete an
+    # item, so the system tool does it.
+    security delete-generic-password -s rustymem-db -a "$1" >/dev/null 2>&1 || {
+        KEEP_WORK=1
+        fail "the old item of $1 could not be deleted; the new build holds it as $temp in $NEW_DB."
+    }
+    mkdir "$WORK/s$serial"
+    "$NEW" --db "$NEW_DB" cred exec "$temp" --stdin -- "$NEW" --db "$WORK/s$serial/handover.db" \
+        cred add "$1" --secret-stdin >/dev/null 2>&1 || {
+        KEEP_WORK=1
+        fail "the new build could not store $1; it still holds it as $temp in $NEW_DB."
+    }
     "$NEW" --db "$NEW_DB" cred rm "$temp" >/dev/null 2>&1 || true
-    printf '%s\n' "$1" >>"$DONE"
     moved=$((moved + 1))
 }
 
-# Moves one secret; a credential without one, or already moved, is skipped.
+# Moves one secret with the signals held off, so nothing cuts it half way.
 rekey_one() {
-    name=$1
-    if grep -qxF -- "$name" "$DONE"; then
-        already=$((already + 1))
-        return 0
-    fi
-    if [ "$MODE" = exec ]; then
-        trap '' INT TERM HUP
-        exec_one "$name"
-        trap 'stop=1' INT TERM HUP
-        return 0
-    fi
-    "$OLD" --db "$OLD_DB" cred add "$name" >/dev/null ||
-        fail "could not prepare $name in the throwaway database."
-    status=0
-    secret=$(reveal "$OLD" "$OLD_DB" "$name") || status=$?
-    if [ "$status" -eq 3 ]; then
-        without=$((without + 1))
-        return 0
-    fi
-    [ "$status" -eq 0 ] || fail "could not read the secret of $name with the old binary."
     trap '' INT TERM HUP
-    move_secret "$name" "$secret"
+    exec_one "$1"
     trap 'stop=1' INT TERM HUP
-    secret=''
 }
 
 # Checks the arguments and both binaries.
@@ -163,75 +129,97 @@ check_binaries() {
     fi
 }
 
+# Hands everything over with a build that has `--in-place` (0.9 and later) and ends the script.
+handover_current() {
+    status=0
+    report=$("$OLD" cred handover --to "$NEW" 2>&1) || status=$?
+    say "$report"
+    case $status in
+    0) exit 0 ;;
+    7)
+        say "Some secrets are left; run this again to resume (what moved stays moved)."
+        exit 7
+        ;;
+    6)
+        say "The old build refused: the approval was denied or the seal check failed."
+        say "Approve when asked; if it keeps failing run: $OLD doctor"
+        exit 6
+        ;;
+    *) fail "the old build did not hand the secrets over (exit code $status)." ;;
+    esac
+}
+
+# Runs the 0.7 to 0.8.x handover, which takes what macOS lets it, and sets $left to the rest.
+# Up to 0.8.2 a partial handover exits 0 and says "not taken" on standard output (read from the
+# text, for those builds only); a build that exits 7 lists each secret left as `pending NAME`.
+handover_legacy() {
+    status=0
+    report=$("$OLD" cred handover --to "$NEW" 2>&1) || status=$?
+    say "$report"
+    case $status in
+    0)
+        case $report in
+        *"not taken"*)
+            left=$(printf '%s\n' "$report" | sed -n 's/.*still with this one: \(.*\); run .*/\1/p' | tr -d ',')
+            ;;
+        *) exit 0 ;;
+        esac
+        ;;
+    7) left=$(printf '%s\n' "$report" | sed -n 's/^pending \([^ ]*\)$/\1/p') ;;
+    *) fail "the old build did not hand the secrets over." ;;
+    esac
+    [ -n "$left" ] || fail "could not read which secrets the handover left behind."
+    say "Moving the rest one by one (with approvals on, each one asks)."
+}
+
+# Lists the secrets still left with the old build and ends with exit code 7.
+report_left() {
+    [ -n "$bound$refused" ] || return 0
+    [ -z "$bound" ] || say "Bound to their host:$bound. Free each with: $OLD cred bind NAME off"
+    [ -z "$refused" ] || say "Refused:$refused. Approve when asked; if it keeps failing run: $OLD doctor (the seal check)."
+    say "Run this again to move the rest; what moved stays moved."
+    for pending in $bound $refused; do
+        say "pending $pending"
+    done
+    exit 7
+}
+
 # Moves every secret, then reports the counts.
 main() {
     check_binaries "$@"
     left=''
     OLD=$1
     NEW=$2
-    # From 0.7.0 the old build hands everything over itself, after one approval (decision 0024).
-    # If macOS refuses the old build the deletion, the handover leaves those secrets with it and
-    # the move goes on one by one below (seen on 2026-12-19, 0.7.0 to 0.8.0).
-    # Up to 0.8.2 a partial handover exits 0 and says "not taken" on standard output (read from
-    # the text, for those builds only). From 0.9.0 it exits 7 and lists each secret left on a
-    # line of its own, `pending NAME`; exit 7 without that list stops here, as does any other
-    # failure.
+    # From 0.7.0 the old build hands over what it can after one approval (decision 0024); macOS
+    # may refuse the old build the deletion of some items, which stay with it (seen on
+    # 2026-12-19, 0.7.0 to 0.8.0).
     if "$OLD" cred handover --help >/dev/null 2>&1; then
-        status=0
-        report=$("$OLD" cred handover --to "$NEW" 2>&1) || status=$?
-        say "$report"
-        case $status in
-        0)
-            case $report in
-            *"not taken"*)
-                left=$(printf '%s\n' "$report" | sed -n 's/.*still with this one: \(.*\); run .*/\1/p' | tr -d ',')
-                ;;
-            *) exit 0 ;;
-            esac
-            ;;
-        7) left=$(printf '%s\n' "$report" | sed -n 's/^pending \([^ ]*\)$/\1/p') ;;
-        *) fail "the old build did not hand the secrets over." ;;
-        esac
-        [ -n "$left" ] || fail "could not read which secrets the handover left behind."
-        say "Moving the rest one by one (with approvals on, each one asks)."
+        if "$OLD" cred handover --help 2>&1 | grep -q -- --in-place; then
+            handover_current
+        fi
+        handover_legacy
     fi
+    "$OLD" cred exec --help 2>/dev/null | grep -q -- '--stdin' ||
+        fail "this build is too old; install 0.8.2 first."
     umask 077
-    state="${XDG_STATE_HOME:-$HOME/.local/state}/rustymem-db"
-    mkdir -p "$state"
-    DONE="$state/rekey-$new_hash.done"
-    touch "$DONE"
     WORK=$(mktemp -d)
-    trap 'rm -rf "$WORK"' EXIT
+    KEEP_WORK=0
+    trap finish EXIT
     trap 'stop=1' INT TERM HUP
-    OLD_DB="$WORK/old.db"
     NEW_DB="$WORK/new.db"
-    MODE=reveal
-    if "$OLD" cred exec --help 2>/dev/null | grep -q -- '--stdin'; then
-        # The old build reads a copy of the database, which the new one has not upgraded yet.
-        MODE=exec
-        "$OLD" backup "$OLD_DB" >/dev/null || fail "the old build could not copy its database."
-        cp "$OLD_DB" "$NEW_DB"
-        SPARE_DB="$WORK/spare.db"
-        names=${left:-$("$OLD" --db "$OLD_DB" cred list | sed -n 's/^\* cred \([^ ]*\) .*/\1/p')}
-    else
-        names=$("$NEW" cred list | sed -n 's/^\* cred \([^ ]*\) .*/\1/p')
-    fi
+    names=${left:-$("$OLD" cred list | sed -n 's/^\* cred \([^ ]*\) .*/\1/p')}
+    bound=''
     refused=''
+    serial=0
     moved=0
-    already=0
     without=0
     stop=0
     for name in $names; do
         [ "$stop" -eq 0 ] || fail "stopped after moving $moved secrets; run again to finish."
         rekey_one "$name"
     done
-    rm -f "$DONE"
-    say "Done: $moved secrets moved, $already moved before, $without credentials without a secret."
-    if [ -n "$refused" ]; then
-        say "Not moved (bound to their host, or refused):$refused. Free each with the old build"
-        say "(cred bind NAME off) and run this again, or store it again with the new one."
-        exit 1
-    fi
+    say "Done: $moved secrets moved, $without credentials without a secret."
+    report_left
 }
 
 main "$@"

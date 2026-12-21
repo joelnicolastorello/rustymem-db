@@ -105,20 +105,37 @@ fn the_first_pin_is_free_and_changing_it_needs_the_owner() {
     sandbox.ok(&["cred", "add", "box", "--host", "10.0.0.5"], "");
     let pinned = sandbox.ok(
         &["cred", "pin", "box", "--keys-stdin"],
-        "10.0.0.5 ssh-ed25519 YWJj\n",
+        "10.0.0.5 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f\n",
     );
-    assert!(pinned.contains("ssh-ed25519 SHA256:ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0"));
+    assert!(pinned.contains("ssh-ed25519 SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA"));
     sandbox.ok(
         &["cred", "pin", "box", "--keys-stdin"],
-        "ssh-ed25519 YWJj\n",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f\n",
     );
     let other = sandbox.run(
         &["cred", "pin", "box", "--keys-stdin"],
-        "ssh-ed25519 ZGVm\n",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g\n",
     );
     assert_eq!(other.status.code(), Some(6));
     assert_eq!(sandbox.code(&["cred", "pin", "box", "--clear"]), 6);
     assert_ne!(sandbox.code(&["cred", "pin", "box", "--keys-stdin"]), 0);
+}
+
+#[test]
+fn a_malformed_host_key_is_refused_and_the_first_pin_is_still_free() {
+    let sandbox = Sandbox::new();
+    sandbox.ok(&["cred", "add", "box", "--host", "10.0.0.5"], "");
+    let bad = sandbox.run(
+        &["cred", "pin", "box", "--keys-stdin"],
+        "10.0.0.5 ssh-ed25519 YWJj\n",
+    );
+    assert_eq!(bad.status.code(), Some(5), "an invalid value");
+    // Nothing was pinned, so a good key is still the free first pin.
+    let good = sandbox.ok(
+        &["cred", "pin", "box", "--keys-stdin"],
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f\n",
+    );
+    assert!(good.contains("SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA"));
 }
 
 #[test]
@@ -133,7 +150,7 @@ fn http_stays_on_the_stored_host_and_asks_the_owner() {
     assert_eq!(sandbox.code(&["http", "api", "/v1/items"]), 6);
     let log = sandbox.ok(&["cred", "log"], "");
     assert!(
-        log.contains("http api for: GET https://api.example.com/v1/items"),
+        log.contains("http api for: GET auth=bearer https://api.example.com/v1/items"),
         "{log}"
     );
 }
